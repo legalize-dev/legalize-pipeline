@@ -160,6 +160,24 @@ def _form_fields(page: str) -> dict[str, str]:
     return fields
 
 
+def _foreign(page: str) -> bool:
+    """Return whether LDBIS served a page in Albanian or English rather than Macedonian.
+
+    LDBIS keeps one interface language for the whole site, so a visitor who presses SQ or EN
+    switches it for every other visitor too, and a card then comes back with a blank title,
+    institution, gazette and PDF link, or with the Albanian title and PDF of a law that has one
+    (seen on 29 November 2026). The header and the card can be in different languages, so a
+    card is judged by its own "Податоци" heading and any page by the label of the header's
+    advanced search button."""
+    heading = re.search(r'id="Pregled_lblData"[^>]*>([^<]*)<', page)
+    if heading and heading.group(1).strip() != "Податоци":
+        return True
+    return (
+        'name="Header$lnkNaprednoPrebaruvanje"' in page
+        and 'value="Напредно пребарување"' not in page
+    )
+
+
 def _date_picker_fields(name: str, value: str) -> dict[str, str]:
     parsed = datetime.strptime(value, "%Y-%m-%d")
     dotted = parsed.strftime("%d.%m.%Y")
@@ -218,7 +236,23 @@ class LDBISClient(HttpClient):
         )
 
     def get_metadata(self, norm_id: str) -> bytes:
-        return self._get(f"{self._base_url}{_PAGE.format(norm_id=norm_id)}")
+        url = f"{self._base_url}{_PAGE.format(norm_id=norm_id)}"
+        # Another visitor can switch the site's language again between the press and the
+        # read, so a few rounds are allowed before the card is refused.
+        for _ in range(3):
+            page = self._get(url)
+            text = page.decode("utf-8", "replace")
+            if not _foreign(text):
+                return page
+            self._choose_macedonian(url, text)
+        raise ValueError(f"LDBIS kept card {norm_id} in another language than Macedonian")
+
+    def _choose_macedonian(self, url: str, page: str) -> None:
+        """Press the header's МК button. It switches the site for every visitor, so it is
+        pressed only on a page that came back in another language."""
+        fields = _form_fields(page)
+        fields["Header$btnMK"] = "МК"
+        self._request("POST", url, data=fields)
 
     def get_text(self, norm_id: str, meta_data: bytes | None = None) -> bytes:
         page = meta_data or self.get_metadata(norm_id)
@@ -404,6 +438,10 @@ class LDBISClient(HttpClient):
         url = f"{self._base_url}{_SEARCH}"
         page = session.get(url, timeout=self._timeout)
         page.raise_for_status()
+        if _foreign(page.text):
+            self._choose_macedonian(url, page.text)
+            page = session.get(url, timeout=self._timeout)
+            page.raise_for_status()
 
         fields = _form_fields(page.text)
         fields["Header$lnkNaprednoPrebaruvanje"] = "Напредно пребарување"

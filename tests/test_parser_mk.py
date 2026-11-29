@@ -1408,3 +1408,97 @@ def test_a_version_is_dated_by_the_card_never_by_a_date_in_the_body():
     assert LDBISTextParser._blocks(body, date(2012, 8, 1))[0].versions[0].publication_date == date(
         2012, 8, 1
     )
+
+
+# LDBIS keeps one interface language for the whole site, and a visitor who presses SQ or EN
+# switches it for everyone, which turns every card's title and gazette blank. The header's
+# advanced search button tells the language of any page.
+def _ldbis_page(button: str, body: str = "") -> str:
+    return (
+        '<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="state" />'
+        f'<input type="submit" name="Header$lnkNaprednoPrebaruvanje" value="{button}" />'
+        '<input type="submit" name="Header$btnMK" value="МК" />'
+        f"{body}"
+    )
+
+
+_MK_CARD = _ldbis_page(
+    "Напредно пребарување",
+    '<span id="Pregled_lblNaslov">Закон за тестирање</span>'
+    '<span id="Pregled_lblVidPropis">Закон</span>',
+)
+_SQ_CARD = _ldbis_page("Kërkim i avancuar", '<span id="Pregled_lblVidPropis">Ligj</span>')
+
+
+def test_a_card_served_in_another_language_switches_ldbis_back_to_macedonian(monkeypatch):
+    client = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    pages = iter([_SQ_CARD, _MK_CARD])
+    posts = []
+    monkeypatch.setattr(client, "_get", lambda url: next(pages).encode())
+    monkeypatch.setattr(
+        client, "_request", lambda method, url, **kwargs: posts.append((method, url, kwargs))
+    )
+
+    card = parse_card(client.get_metadata("30409"), "30409")
+
+    assert card["title"] == "Закон за тестирање"
+    assert len(posts) == 1
+    method, url, kwargs = posts[0]
+    assert (method, url) == ("POST", "https://ldbis.pravda.gov.mk/PregledNaZakon.aspx?id=30409")
+    assert kwargs["data"]["Header$btnMK"] == "МК"
+    assert kwargs["data"]["__VIEWSTATE"] == "state"
+
+
+def test_a_card_already_in_macedonian_presses_no_language_button(monkeypatch):
+    client = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    monkeypatch.setattr(client, "_get", lambda url: _MK_CARD.encode())
+    monkeypatch.setattr(client, "_request", lambda *a, **k: pytest.fail("pressed МК"))
+
+    assert parse_card(client.get_metadata("30409"), "30409")["rank"] == "Закон"
+
+
+def test_a_card_ldbis_keeps_in_another_language_fails_instead_of_saving_a_blank_law(
+    monkeypatch,
+):
+    client = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    monkeypatch.setattr(client, "_get", lambda url: _SQ_CARD.encode())
+    monkeypatch.setattr(client, "_request", lambda *a, **k: None)
+
+    with pytest.raises(ValueError, match="another language"):
+        client.get_metadata("30409")
+
+
+def test_a_search_page_in_another_language_switches_ldbis_back_first():
+    rows = '<tr class="rgRow"><td class="hidden">58</td><td>Уставен закон</td></tr>'
+    session = _SearchSession(f"<table>{rows}</table>")
+    form = session.form
+    gets = iter([_ldbis_page("Kërkim i avancuar"), _ldbis_page("Напредно пребарување", form)])
+    session.get = lambda url, timeout: _SearchPage(next(gets))
+    client = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    client._session = session
+    presses = []
+    client._request = lambda method, url, **kwargs: presses.append(kwargs["data"])
+
+    assert client._search({}, "Уставен закон", "6") == [("58", "Уставен закон")]
+    assert [p["Header$btnMK"] for p in presses] == ["МК"]
+
+
+def test_a_card_in_albanian_under_a_macedonian_header_switches_ldbis_back(monkeypatch):
+    # The header can read Macedonian while the card shows a law's Albanian title and PDF.
+    sq_body = _ldbis_page(
+        "Напредно пребарување",
+        '<span id="Pregled_lblData">Të dhënat</span>'
+        '<span id="Pregled_lblNaslov">Ligj për testimin</span>',
+    )
+    mk_body = _MK_CARD.replace(
+        '<span id="Pregled_lblNaslov">',
+        '<span id="Pregled_lblData">Податоци</span><span id="Pregled_lblNaslov">',
+    )
+    client = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    pages = iter([sq_body, mk_body])
+    posts = []
+    monkeypatch.setattr(client, "_get", lambda url: next(pages).encode())
+    monkeypatch.setattr(client, "_request", lambda method, url, **kwargs: posts.append(kwargs))
+
+    assert parse_card(client.get_metadata("70759"), "70759")["title"] == "Закон за тестирање"
+    assert len(posts) == 1
