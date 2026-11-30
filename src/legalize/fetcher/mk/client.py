@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+import zlib
 from datetime import date, datetime
 from typing import Any
 
@@ -214,6 +215,14 @@ def _all_time() -> dict[str, str]:
     }
 
 
+# Every card this process has read in Macedonian, by URL and zlib-compressed. A bootstrap
+# reads each card at least twice: discovery opens every law's card to follow its links, and
+# the fetch then opens the card again with the cards of its whole reform chain. The pipeline
+# makes a new client for each law, so the cache lives here rather than on the client. A
+# process lasts one run, so a monthly run still reads the current cards.
+_CARDS: dict[str, bytes] = {}
+
+
 class LDBISClient(HttpClient):
     """Fetches LDBIS HTML cards and the linked official PDFs."""
 
@@ -237,12 +246,15 @@ class LDBISClient(HttpClient):
 
     def get_metadata(self, norm_id: str) -> bytes:
         url = f"{self._base_url}{_PAGE.format(norm_id=norm_id)}"
+        if url in _CARDS:
+            return zlib.decompress(_CARDS[url])
         # Another visitor can switch the site's language again between the press and the
         # read, so a few rounds are allowed before the card is refused.
         for _ in range(3):
             page = self._get(url)
             text = page.decode("utf-8", "replace")
             if not _foreign(text):
+                _CARDS[url] = zlib.compress(page)
                 return page
             self._choose_macedonian(url, text)
         raise ValueError(f"LDBIS kept card {norm_id} in another language than Macedonian")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import logging
 from dataclasses import replace
 from datetime import date
@@ -85,9 +84,6 @@ def daily(
     errors: list[str] = []
 
     with client_class.create(cc) as client:
-        # One run reads each card once: discovery, the reform chains and the check for an
-        # unchanged record ask for the same cards, and chains repeat from day to day.
-        client.get_metadata = functools.cache(client.get_metadata)
         for current_date in dates:
             console.print(f"\n  [bold]{current_date}[/bold]")
             try:

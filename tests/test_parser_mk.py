@@ -1502,3 +1502,29 @@ def test_a_card_in_albanian_under_a_macedonian_header_switches_ldbis_back(monkey
 
     assert parse_card(client.get_metadata("70759"), "70759")["title"] == "Закон за тестирање"
     assert len(posts) == 1
+
+
+def test_a_card_read_by_discovery_is_not_downloaded_again_by_the_fetch(monkeypatch):
+    # The pipeline makes a new client for each law, so the second read is from another client.
+    reads = []
+    discovery = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    monkeypatch.setattr(discovery, "_get", lambda url: reads.append(url) or _MK_CARD.encode())
+    fetch = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    monkeypatch.setattr(fetch, "_get", lambda url: pytest.fail("read the card again"))
+
+    first = discovery.get_metadata("30409")
+
+    assert fetch.get_metadata("30409") == first
+    assert len(reads) == 1
+
+
+def test_a_card_served_in_another_language_is_not_kept_for_the_next_read(monkeypatch):
+    client = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    pages = iter([_SQ_CARD, _SQ_CARD, _SQ_CARD, _MK_CARD])
+    monkeypatch.setattr(client, "_get", lambda url: next(pages).encode())
+    monkeypatch.setattr(client, "_request", lambda *a, **k: None)
+
+    with pytest.raises(ValueError):
+        client.get_metadata("30409")
+
+    assert parse_card(client.get_metadata("30409"), "30409")["title"] == "Закон за тестирање"
