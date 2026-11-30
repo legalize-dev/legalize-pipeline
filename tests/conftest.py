@@ -11,6 +11,14 @@ import pytest
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _no_cards_from_another_test():
+    """LDBIS cards are cached for the whole process, so each test starts with none."""
+    from legalize.fetcher.mk import client
+
+    client._CARDS.clear()
+
+
 # Tests create sandbox git repositories under ``tmp_path`` and shell out
 # to ``git`` via subprocess. When the test suite runs from inside another
 # git command's context (e.g. a pre-commit / pre-push hook), git's wrapper

@@ -318,7 +318,7 @@ countries:
     repo_path: "../countries/mk"
     data_dir: "../countries/data-mk"
     cache_dir: ".cache"
-    max_workers: 1
+    max_workers: 4
     source:
       base_url: "https://ldbis.pravda.gov.mk"
       search_url: "https://ldbis.pravda.gov.mk/Prebaruvanje.aspx"
