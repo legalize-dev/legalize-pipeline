@@ -1647,3 +1647,81 @@ def test_three_layer_verifier_catches_non_cyrillic_wrong_issue_and_wrong_law():
         meta,
         page1_raw="Службен весник на РМ, бр. 120 од 30.08.2013 година",
     )
+
+
+def test_read_column_keeps_macedonian_lines_when_english_has_higher_column_confidence(
+    monkeypatch, tmp_path
+):
+    import numpy as np
+    from legalize.fetcher.mk import ocr
+
+    def _ln(words, conf, top):
+        return {
+            "words": words,
+            "confs": [conf] * len(words),
+            "spans": [(i * 10, i * 10 + 8) for i in range(len(words))],
+            "conf": conf,
+            "top": top,
+            "bottom": top + 20,
+            "height": 20,
+        }
+
+    mkd_lines = [
+        _ln(["Врз", "основа", "на", "член", "75", "ставови", "1", "и", "2"], 60, 10),
+        _ln(["од", "Уставот", "на", "Република", "Македонија"], 62, 40),
+    ]
+    eng_lines = [
+        _ln(["Bp3", "ocroBa", "Ha", "wien", "75", "crasosn", "1", "u", "2"], 82, 10),
+        _ln(["on", "Ycrasor", "Ha", "Peny6nnka", "Makefionuja"], 84, 40),
+    ]
+    monkeypatch.setattr(ocr, "without_rules", lambda gray, wide=False: gray)
+    monkeypatch.setattr(
+        ocr,
+        "tesseract_lines",
+        lambda png, lang, psm, tessdata="": mkd_lines if lang == "mkd" else eng_lines,
+    )
+
+    png = str(tmp_path / "col.png")
+    rows, unread = ocr.read_column(np.full((80, 200), 255, dtype=np.uint8), png, [], "block")
+
+    text = " ".join(w for row in rows for w, _ in row)
+    assert "Уставот" in text and "Република" in text and "Peny6nnka" not in text
+    assert unread == 0
+
+
+def test_read_column_still_uses_foreign_shortcut_for_pure_english_column(monkeypatch, tmp_path):
+    import numpy as np
+    from legalize.fetcher.mk import ocr
+
+    def _ln(words, conf, top):
+        return {
+            "words": words,
+            "confs": [conf] * len(words),
+            "spans": [(i * 10, i * 10 + 8) for i in range(len(words))],
+            "conf": conf,
+            "top": top,
+            "bottom": top + 20,
+            "height": 20,
+        }
+
+    mkd_lines = [
+        _ln(["Аџзашоск", "уоп", "Ехрепшплеп", "теш", "иштетејог"], 48, 10),
+        _ln(["есшратепе", "фог", "тне", "Рагтјез", "цпдег"], 50, 40),
+    ]
+    eng_lines = [
+        _ln(["Article", "1", "The", "Contracting", "Parties"], 91, 10),
+        _ln(["shall", "cooperate", "under", "this", "Agreement"], 92, 40),
+    ]
+    monkeypatch.setattr(ocr, "without_rules", lambda gray, wide=False: gray)
+    monkeypatch.setattr(
+        ocr,
+        "tesseract_lines",
+        lambda png, lang, psm, tessdata="": mkd_lines if lang == "mkd" else eng_lines,
+    )
+
+    png = str(tmp_path / "col.png")
+    rows, unread = ocr.read_column(np.full((80, 200), 255, dtype=np.uint8), png, [], "block")
+
+    text = " ".join(w for row in rows for w, _ in row)
+    assert "Contracting Parties" in text and "Agreement" in text
+    assert unread == 0

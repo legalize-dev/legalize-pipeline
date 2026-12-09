@@ -1556,25 +1556,57 @@ def column_confidence(lines):
     return sum(confs) / len(confs) if confs else 0
 
 
+def has_macedonian(words):
+    """Whether a line holds recognizable Macedonian words (at least two 4+ letter Cyrillic words,
+    at least half in the corpus vocabulary). Used to keep the whole-column foreign shortcut from
+    discarding a Macedonian opening column on noisy bilingual treaty scans."""
+    vocab()
+    cores = [c for w in words if len(c := re.sub(r"[^\w]", "", w)) >= 4 and MK_WORD.match(c)]
+    return len(cores) >= 2 and sum(c.casefold() in VOCAB for c in cores) * 2 >= len(cores)
+
+
+_GARBLE_WORD = re.compile(r"(?:[A-Za-z]\d+[A-Za-z]|[A-Za-z]{2,}[0-9]|[a-z][A-Z])")
+
+
+def _looks_like_cyrillic_garble(lines):
+    """Whether a Latin OCR reading looks like lookalike gibberish for Cyrillic (e.g. 'Peny6nnka',
+    'ocroBa', 'Bp3')."""
+    words = [w for ln in lines for w in ln["words"]]
+    return sum(1 for w in words if _GARBLE_WORD.search(w)) >= 3
+
+
 def read_column(gray, png, langs, mode, tessdata=""):
     """The (word, confidence) lines of one column of text, with png as the scratch file. The mode
     is "block" for text, "ruled" for a table whose rules are cleared more widely, and "cells" for
     a table read cell by cell."""
     import cv2
 
-    cv2.imwrite(png, without_rules(gray, wide=mode == "ruled"))
+    cleaned = without_rules(gray, wide=mode == "ruled")
+    cv2.imwrite(png, cleaned)
     psm = "11" if mode == "cells" else "3"
     mkd, eng = (
         [with_ones(ln) for ln in tesseract_lines(png, "mkd", psm, tessdata)],
         tesseract_lines(png, "eng", psm, tessdata),
     )
     partner = [(lang, tesseract_lines(png, lang, psm, tessdata)) for lang in langs]
+    best_lang = max([("eng", eng)] + partner, key=lambda c: column_confidence(c[1]))[1]
+    mkd_hits = sum(1 for ln in mkd if has_macedonian(ln["words"]))
+    if mkd_hits < 2 and _looks_like_cyrillic_garble(best_lang):
+        up = cv2.resize(cleaned, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+        _, bw = cv2.threshold(up, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        cv2.imwrite(png, bw)
+        mkd_up = [with_ones(ln) for ln in tesseract_lines(png, "mkd", psm, tessdata)]
+        up_hits = sum(1 for ln in mkd_up if has_macedonian(ln["words"]))
+        if up_hits >= 2:
+            mkd, mkd_hits = mkd_up, up_hits
     os.remove(png)
     # A column printed in one language is read by the model for that language. The Macedonian model
     # reads Romanian as "теш иштетејог, есшратепе|ог" at about 55 % sure, where the Romanian model
-    # is 85 % sure of the same lines, and a mixed column has no such clear winner.
-    best_lang = max([("eng", eng)] + partner, key=lambda c: column_confidence(c[1]))[1]
-    if column_confidence(best_lang) >= max(column_confidence(mkd) + COLUMN_MARGIN, COLUMN_SURE):
+    # is 85 % sure of the same lines, and a mixed column has no such clear winner. Never take the
+    # shortcut when the Macedonian model already recognizes real Macedonian lines in the column.
+    if mkd_hits < 2 and column_confidence(best_lang) >= max(
+        column_confidence(mkd) + COLUMN_MARGIN, COLUMN_SURE
+    ):
         return [
             pairs
             for ln in best_lang
@@ -2479,13 +2511,16 @@ def text_source_from_pdf(pdf_path: Path) -> str | None:
 def scanned_pages_path(pdf_path: Path) -> list[bool]:
     with pdfplumber.open(pdf_path) as pdf:
         return [
-            len(page.chars) < 300
-            and sum(
-                (image["x1"] - image["x0"]) * (image["bottom"] - image["top"])
-                for image in page.images
+            (len(page.chars) == 0 and bool(page.images))
+            or (
+                len(page.chars) < 300
+                and sum(
+                    (image["x1"] - image["x0"]) * (image["bottom"] - image["top"])
+                    for image in page.images
+                )
+                / (page.width * page.height)
+                > 0.15
             )
-            / (page.width * page.height)
-            > 0.15
             for page in pdf.pages
         ]
 
