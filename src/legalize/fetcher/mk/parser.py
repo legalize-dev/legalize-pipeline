@@ -38,6 +38,145 @@ def _joined_hyphens(lines: list[str]) -> list[str]:
     return out
 
 
+FOOTNOTE_STARS = re.compile(r"\((\*+)\)")
+_CYRILLIC_RE = re.compile(r"[а-шА-ШѓЃќЌљЉњЊџЏѕЅ]")
+_LATIN_RE = re.compile(r"[a-zA-ZëçËÇ]")
+_GAZETTE_HEADER_RE = re.compile(
+    r"Службен\s+весник\s+на\s+РС?М\s*,?\s*бр\.?\s*(\d+)\s+од\s+\d{1,2}\.\d{1,2}\.(\d{4})",
+    re.I,
+)
+_TITLE_STOPWORDS = frozenset(
+    {
+        "закон",
+        "законот",
+        "изменување",
+        "дополнување",
+        "исправка",
+        "исправки",
+        "устав",
+        "уставот",
+        "уставен",
+        "амандман",
+        "амандмани",
+        "пречистен",
+        "текст",
+        "република",
+        "северна",
+        "македонија",
+        "македон",
+        "влада",
+        "владата",
+        "собрание",
+        "собранието",
+        "ратификација",
+        "договор",
+        "договорот",
+        "спогодба",
+        "спогодбата",
+        "протокол",
+        "конвенција",
+        "меѓу",
+        "помеѓу",
+        "основа",
+        "член",
+        "членот",
+        "одредби",
+        "општи",
+        "посебни",
+        "начин",
+        "услови",
+        "постапка",
+        "систем",
+        "службен",
+        "весник",
+        "година",
+        "број",
+        "законодавно",
+        "правна",
+        "комисија",
+        "прогласување",
+    }
+)
+
+
+def _escape_footnote_stars(text: str) -> str:
+    """Escape EU transposition footnote markers (*) and (**) so Markdown never italicizes them."""
+    return FOOTNOTE_STARS.sub(lambda m: "(" + r"\*" * len(m.group(1)) + ")", text)
+
+
+def _title_stems(text: str) -> set[str]:
+    words = re.findall(r"[а-шѓќљњџѕ]{4,}", text.lower())
+    return {w[:5] for w in words if w not in _TITLE_STOPWORDS}
+
+
+def verify_extracted_text(
+    paragraphs: list[Paragraph],
+    metadata: NormMetadata,
+    page1_raw: str = "",
+) -> None:
+    """Three-layer, law-independent check that an LDBIS PDF matches its Macedonian card.
+
+    Layer 1: Opening body must be Macedonian Cyrillic (catches foreign-language PDFs and
+    broken Latin-garbled embedded OCR, regardless of language).
+    Layer 2: Printed Official Gazette issue/year on page 1 (when present) must match the
+    card's ``gazette_issue``.
+    Layer 3: When the body opens with an explicit law title or ``Во Законот за ...``
+    clause, it must share at least one content stem with the card's title.
+    """
+    body = "\n\n".join(p.text for p in paragraphs if p.text).strip()
+    if not body:
+        return
+
+    # Layer 1: Script sanity on opening 220 chars (skipping assembly header lines).
+    head_for_script = re.sub(r"(?i)собрание на република[^\n]*", "", body[:600]).strip()
+    sample = head_for_script[:220]
+    cyr = len(_CYRILLIC_RE.findall(sample))
+    lat = len(_LATIN_RE.findall(sample))
+    if (cyr + lat) >= 40 and (cyr / (cyr + lat)) < 0.25:
+        raise ValueError(
+            f"LDBIS PDF for {metadata.identifier} is not Macedonian Cyrillic "
+            f"(opening Cyrillic ratio {cyr / (cyr + lat):.0%})"
+        )
+
+    # Layer 2: Printed gazette issue/year on page 1 vs card gazette_issue.
+    card_issue = dict(metadata.extra).get("gazette_issue", "")
+    if page1_raw and card_issue:
+        match = _GAZETTE_HEADER_RE.search(page1_raw[:400])
+        if match:
+            pdf_issue = f"{match.group(1)}/{match.group(2)}"
+            if pdf_issue != card_issue:
+                raise ValueError(
+                    f"LDBIS PDF for {metadata.identifier} prints gazette issue {pdf_issue}, "
+                    f"expected {card_issue}"
+                )
+
+    # Layer 3: Explicit body law heading vs card title (skip corrections/amendments/ratifications).
+    title = metadata.title or ""
+    if re.match(r"^(Исправк|Амандман|Устав)", title) or "ратификација" in title.lower():
+        return
+    head = "\n".join(
+        f"## {p.text}" if p.css_class == "titulo" else p.text for p in paragraphs[:15]
+    )[:1000]
+    m_head = re.search(
+        r"(?:^|\n)(?:З\s*А\s*К\s*О\s*Н\s*\n+)?##\s*(ЗАКОН\s+ЗА[^\n]+|ЗА\s+[^\n]+)", head
+    )
+    m_am = re.search(r"Во Законот за\s+([^(\n„]+)", head)
+    candidates: list[str] = []
+    if m_head:
+        h = m_head.group(1)
+        if not re.match(r"^ЗА\s+(ПРОГЛАСУВАЊЕ|РАТИФИКАЦИЈА)", h) and "ЗАКОНОДАВНО" not in h:
+            candidates.append(h)
+    if m_am:
+        candidates.append(m_am.group(1))
+    t_stems = _title_stems(title)
+    b_stems = _title_stems(" ".join(candidates))
+    if len(t_stems) >= 1 and len(b_stems) >= 2 and not (t_stems & b_stems):
+        raise ValueError(
+            f"LDBIS PDF for {metadata.identifier} appears to be a different law "
+            f"(card {title!r} vs body {' '.join(candidates).strip()!r})"
+        )
+
+
 def _paragraphs(lines: list[str], paragraph_mark: str) -> list[Paragraph]:
     out: list[Paragraph] = []
     words: list[str] = []
@@ -53,7 +192,7 @@ def _paragraphs(lines: list[str], paragraph_mark: str) -> list[Paragraph]:
     # which would end a pipe table after its first row. A paragraph mark ends a table, so two
     # tables in a row stay two. A row is "| cell | cell |" as with_tables writes it: OCR reads
     # a printed bracket as a bar ("|Option 3" in RM-2008-18-14566), and such a line is text.
-    for line in [*_joined_hyphens(lines), paragraph_mark]:
+    for line in [*(_escape_footnote_stars(s) for s in _joined_hyphens(lines)), paragraph_mark]:
         if TABLE_ROW.fullmatch(line):
             flush()
             rows.append(line)
@@ -119,7 +258,7 @@ def _table_to_markdown(rows: list[list[str | None]]) -> str:
         return ""
     width = max(len(row) for row in rows)
     padded = [row + [""] * (width - len(row)) for row in rows]
-    escaped = [[cell.replace("|", "\\|") for cell in row] for row in padded]
+    escaped = [[_escape_footnote_stars(cell.replace("|", "\\|")) for cell in row] for row in padded]
     separator = ["---"] * width
     lines = ["| " + " | ".join(escaped[0]) + " |", "| " + " | ".join(separator) + " |"]
     lines.extend("| " + " | ".join(row) + " |" for row in escaped[1:])
@@ -184,7 +323,9 @@ class LDBISTextParser(TextParser):
                     line = re.sub(r"\s+", " ", line).strip()
                     if line:
                         css_class = "articulo" if re.match(r"^Член\s+\d+\b", line) else "parrafo"
-                        paragraphs.append(Paragraph(css_class=css_class, text=line))
+                        paragraphs.append(
+                            Paragraph(css_class=css_class, text=_escape_footnote_stars(line))
+                        )
                 for table in page.find_tables():
                     table_markdown = _table_to_markdown(table.extract())
                     if table_markdown:
@@ -204,6 +345,16 @@ class LDBISTextParser(TextParser):
         lines, details = parse_pdf(data, norm_id, metadata.title, cache_dir)
         lines = [_fix_ldbis_ocr_artifacts(line) for line in lines]
         paragraphs = _paragraphs(lines, PARAGRAPH)
+        page1_raw = ""
+        try:
+            import pdfplumber
+
+            with pdfplumber.open(io.BytesIO(data)) as pdf:
+                if pdf.pages:
+                    page1_raw = pdf.pages[0].extract_text() or ""
+        except Exception:
+            page1_raw = ""
+        verify_extracted_text(paragraphs, metadata, page1_raw=page1_raw)
 
         if details["text_source"]:
             extra = dict(metadata.extra)
