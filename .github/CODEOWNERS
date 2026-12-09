@@ -10,4 +10,5 @@
 # Country fetchers — owned by the country maintainer.
 # See MAINTAINERS.md. Add a line here when a country gets a dedicated
 # maintainer; otherwise the default (project lead) applies.
+/src/legalize/fetcher/mk/               @stojkovskistefan
 /src/legalize/fetcher/uk/               @florinungur

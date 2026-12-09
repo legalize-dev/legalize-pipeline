@@ -197,7 +197,7 @@ never enough.
 | Lithuania | Daily | — | [TAR](https://www.e-tar.lt/) | [legalize-lt](https://github.com/legalize-dev/legalize-lt) | — |
 | Luxembourg | Daily | — | [Legilux](https://legilux.public.lu/) | [legalize-lu](https://github.com/legalize-dev/legalize-lu) | — |
 | Netherlands | Daily | — | [BWB](https://wetten.overheid.nl/) | [legalize-nl](https://github.com/legalize-dev/legalize-nl) | — |
-| North Macedonia | Monthly | Reviewed 2026-11-02 | [LDBIS](https://ldbis.pravda.gov.mk/Prebaruvanje.aspx) | [legalize-mk](https://github.com/legalize-dev/legalize-mk) | — |
+| North Macedonia | Monthly | Reviewed 2026-11-02 | [LDBIS](https://ldbis.pravda.gov.mk/Prebaruvanje.aspx) | [legalize-mk](https://github.com/legalize-dev/legalize-mk) | [@stojkovskistefan](https://github.com/stojkovskistefan) |
 | Norway | Unscheduled | — | [Lovdata](https://lovdata.no/) | [legalize-no](https://github.com/legalize-dev/legalize-no) | — |
 | Poland | Daily | — | [Dziennik Ustaw](https://isap.sejm.gov.pl/) | [legalize-pl](https://github.com/legalize-dev/legalize-pl) | — |
 | Portugal | Daily | Reviewed 2026-08-26 | [DRE](https://dre.pt/) | [legalize-pt](https://github.com/legalize-dev/legalize-pt) | — |
