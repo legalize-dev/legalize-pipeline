@@ -726,7 +726,11 @@ def test_pdf_parser_applies_post_fixes_before_emitting_text(monkeypatch):
 def test_norm_parser_runs_post_fixes_after_full_pdf_processing(monkeypatch, tmp_path):
     from legalize.fetcher.mk import ocr
 
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2013-187-30412")
+    card = FIXTURE.read_text().replace(
+        "Закон за тестирање",
+        "Закон за задолжително капитално финансирано пензиско осигурување",
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2013-187-30412")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
     monkeypatch.setattr(
         ocr,
@@ -965,7 +969,11 @@ def test_a_tables_rows_render_as_one_pipe_table(monkeypatch, tmp_path):
     from legalize.fetcher.mk import ocr
     from legalize.transformer.markdown import render_paragraphs
 
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2013-187-30412")
+    card = FIXTURE.read_text().replace(
+        "Закон за тестирање",
+        "Закон за задолжително капитално финансирано пензиско осигурување",
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2013-187-30412")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
     lines = ["Член 3", "| A | B |", "| --- | --- |", "| 1 | 2 |", ocr.PARAGRAPH]
     lines += ["| C |", "| --- |", ocr.PARAGRAPH, "Член 4"]
@@ -997,7 +1005,13 @@ def test_article_2_of_the_pension_law_has_three_whole_list_items(monkeypatch, tm
     # The first two pages of RM-2012-98-25996, a text-layer PDF, where each list item of
     # Член 2 wraps over two printed lines.
     pdf = Path(__file__).parent / "fixtures" / "mk" / "raw" / "RM-2012-98-25996-p1-2.pdf"
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2012-98-25996")
+    card = (
+        FIXTURE.read_text()
+        .replace("Закон за тестирање", "Закон за пензиското и инвалидското осигурување")
+        .replace("187/2013", "98/2012")
+        .replace("30.12.2013", "01.08.2012")
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2012-98-25996")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
 
     blocks, _ = LDBISTextParser().parse_norm_text(pdf.read_bytes(), "25996", metadata)
@@ -1018,7 +1032,11 @@ def test_article_2_of_the_pension_law_has_three_whole_list_items(monkeypatch, tm
 def test_wrapped_lines_join_into_paragraphs_as_the_published_corpus_did(monkeypatch, tmp_path):
     from legalize.fetcher.mk import ocr
 
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2013-187-30412")
+    card = FIXTURE.read_text().replace(
+        "Закон за тестирање",
+        "Закон за задолжително капитално финансирано пензиско осигурување",
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2013-187-30412")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
     # RM-2010-50-19233, page 1, as its text layer wraps it.
     lines = [
@@ -1549,3 +1567,83 @@ def test_a_card_served_in_another_language_is_not_kept_for_the_next_read(monkeyp
         client.get_metadata("30409")
 
     assert parse_card(client.get_metadata("30409"), "30409")["title"] == "Закон за тестирање"
+
+
+def test_footnote_star_markers_are_escaped_so_markdown_does_not_italicize():
+    from legalize.fetcher.mk.parser import _paragraphs
+
+    lines = [
+        "Во Законот за енергетска ефикасност (*) се додава (**) нова одредба (*).",
+        "| Наслов (*) | Опис (**) |",
+        "| --- | --- |",
+    ]
+    paragraphs = _paragraphs(lines, "\x1e")
+
+    assert paragraphs[0].text == (
+        r"Во Законот за енергетска ефикасност (\*) се додава (\*\*) нова одредба (\*)."
+    )
+    assert paragraphs[1].text == r"| Наслов (\*) | Опис (\*\*) |" + "\n| --- | --- |"
+    assert _table_to_markdown([["Наслов (*)", "Опис (**)"]]) == (
+        r"| Наслов (\*) | Опис (\*\*) |" + "\n| --- | --- |"
+    )
+
+
+def test_three_layer_verifier_catches_non_cyrillic_wrong_issue_and_wrong_law():
+    from legalize.fetcher.mk.parser import verify_extracted_text
+    from legalize.models import NormMetadata, NormStatus, Paragraph, Rank
+
+    meta = NormMetadata(
+        title="Закон за изменување и дополнување на Законот за студентскиот стандард",
+        short_title="Закон за студентскиот стандард",
+        identifier="RM-2013-120-29332",
+        country="mk",
+        rank=Rank("Закон"),
+        publication_date=date(2013, 8, 30),
+        status=NormStatus.IN_FORCE,
+        department="Собрание на Република Македонија",
+        source="https://ldbis.pravda.gov.mk/PregledNaZakon.aspx?id=29332",
+        extra=(("gazette_issue", "120/2013"),),
+    )
+
+    # Layer 1: non-Cyrillic PDF (foreign language or Latin-garbled OCR)
+    albanian = [
+        Paragraph(
+            css_class="parrafo",
+            text="LIGJ PËR NDRYSHIMIN DHE PLOTËSIMIN E LIGJIT PËR AKADEMINË E SPORTIT Neni 1",
+        )
+    ]
+    with pytest.raises(ValueError, match="not Macedonian Cyrillic"):
+        verify_extracted_text(albanian, meta)
+
+    # Layer 2: printed gazette issue on page 1 contradicts card gazette_issue
+    valid_opening = [
+        Paragraph(css_class="titulo", text="ЗАКОН ЗА СТУДЕНТСКИОТ СТАНДАРД"),
+        Paragraph(
+            css_class="parrafo",
+            text="Во Законот за студентскиот стандард се менува членот 1.",
+        ),
+    ]
+    with pytest.raises(ValueError, match="prints gazette issue 119/2013, expected 120/2013"):
+        verify_extracted_text(
+            valid_opening,
+            meta,
+            page1_raw="Службен весник на РМ, бр. 119 од 29.08.2013 година",
+        )
+
+    # Layer 3: body law title contradicts card title even with matching gazette issue
+    wrong_law = [
+        Paragraph(css_class="titulo", text="ЗА ИНДУСТРИСКИ - ЗЕЛЕНИ ЗОНИ"),
+        Paragraph(
+            css_class="parrafo",
+            text="Со овој закон се уредуваат условите за индустриски зелени зони.",
+        ),
+    ]
+    with pytest.raises(ValueError, match="appears to be a different law"):
+        verify_extracted_text(wrong_law, meta)
+
+    # Valid law passes all three layers
+    verify_extracted_text(
+        valid_opening,
+        meta,
+        page1_raw="Службен весник на РМ, бр. 120 од 30.08.2013 година",
+    )
