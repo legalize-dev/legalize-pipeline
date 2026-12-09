@@ -185,7 +185,7 @@ def test_a_saved_record_is_fetched_again_only_when_its_card_changed(tmp_path):
 def test_an_amending_act_names_the_law_it_amends(monkeypatch):
     from legalize.fetcher.mk import client as client_module
 
-    def card(card_id, title, day, chain):
+    def card(card_id, title, day, chain, active=True, pdf="law.pdf"):
         return {
             "id": card_id,
             "title": title,
@@ -194,6 +194,10 @@ def test_an_amending_act_names_the_law_it_amends(monkeypatch):
             "gazette": "Службен весник на РМ",
             "issue": "1",
             "chain": chain,
+            "rank": "Закон",
+            "active": active,
+            "expiry_date": "",
+            "pdf_name": pdf,
         }
 
     law = "Закон за даночна постапка"
@@ -214,6 +218,13 @@ def test_an_amending_act_names_the_law_it_amends(monkeypatch):
 
     assert client.amended_law("30409", b"") == "RM-2005-1-11057"
     assert client.amended_law("3455", b"") == ""
+
+    # amends names a file of this repo, so a law the corpus leaves out is not named: one
+    # LDBIS marks repealed and a later law of its title replaced, and one with no PDF.
+    cards["11057"] = card("11057", law, "13.02.2005", ["30409", "90000"], active=False)
+    assert client.amended_law("30409", b"") == ""
+    cards["11057"] = card("11057", law, "13.02.2005", ["30409", "90000"], pdf="")
+    assert client.amended_law("30409", b"") == ""
 
 
 def test_ocr_pages_are_yaml_lists_that_survive_the_saved_json(tmp_path):

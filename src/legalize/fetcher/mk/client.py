@@ -377,16 +377,24 @@ class LDBISClient(HttpClient):
         """Return the identifier of the law an amending act or a correction changes, or "".
 
         It is the law whose history get_reforms gives the act, the latest enactment of the
-        title the act names published on or before it, as RM-2006-13-11057 is for 30409."""
+        title the act names published on or before it, as RM-2006-13-11057 is for 30409.
+
+        Only a law the corpus holds is named: amends lists files of this repo (SPEC §Amending
+        acts). LDBIS keeps active some amendments of a law it marks repealed, such as the 2004
+        amendment 9380 of the 1998 waste law, and 24 laws in scope have no PDF to read."""
         card = parse_card(meta_data, norm_id)
         law = _amended_title(card["title"])
         if not law:
             return ""
-        enactments, _ = _family(
-            card, law, lambda related_id: parse_card(self.get_metadata(related_id), related_id)
-        )
+
+        def card_by_id(related_id: str) -> dict[str, Any]:
+            return parse_card(self.get_metadata(related_id), related_id)
+
+        enactments, _ = _family(card, law, card_by_id)
         enacted = _enacted_before(card, enactments)
-        return canonical_identifier(enacted) if enacted else ""
+        if not enacted or not enacted["pdf_name"] or not _belongs(enacted, card_by_id):
+            return ""
+        return canonical_identifier(enacted)
 
     def discover_scope(self) -> list[str]:
         """Return IDs from the official advanced-search result set.
