@@ -42,6 +42,7 @@ on:
       - "Monthly update (Argentina)"
       - "Monthly update (Switzerland)"
       - "Monthly update (Colombia)"
+      - "Monthly update (Macedonia)"
     types: [completed]
 
 permissions:

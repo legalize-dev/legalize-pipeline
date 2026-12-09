@@ -246,15 +246,18 @@ class LDBISClient(HttpClient):
 
     def get_metadata(self, norm_id: str) -> bytes:
         url = f"{self._base_url}{_PAGE.format(norm_id=norm_id)}"
-        if url in _CARDS:
-            return zlib.decompress(_CARDS[url])
+        if url not in _CARDS:
+            _CARDS[url] = zlib.compress(self._read_card(url, norm_id))
+        return zlib.decompress(_CARDS[url])
+
+    def _read_card(self, url: str, norm_id: str) -> bytes:
+        """Read a card from LDBIS now, in Macedonian, past the cache."""
         # Another visitor can switch the site's language again between the press and the
         # read, so a few rounds are allowed before the card is refused.
         for _ in range(3):
             page = self._get(url)
             text = page.decode("utf-8", "replace")
             if not _foreign(text):
-                _CARDS[url] = zlib.compress(page)
                 return page
             self._choose_macedonian(url, text)
         raise ValueError(f"LDBIS kept card {norm_id} in another language than Macedonian")
@@ -267,7 +270,11 @@ class LDBISClient(HttpClient):
         self._request("POST", url, data=fields)
 
     def get_text(self, norm_id: str, meta_data: bytes | None = None) -> bytes:
-        page = meta_data or self.get_metadata(norm_id)
+        # LDBIS names the PDF after the visitor's session, not the law: /PdfFiles/<session>.pdf
+        # holds the last card that session opened. A card read earlier, meta_data or a cached
+        # one, links a file that by now holds another law, so the card is opened again here and
+        # its PDF downloaded straight after.
+        page = self._read_card(f"{self._base_url}{_PAGE.format(norm_id=norm_id)}", norm_id)
         match = re.search(r"/PdfFiles/([^\"'&\s]+\.pdf)", page.decode("utf-8", "replace"), re.I)
         if not match:
             raise ValueError(f"LDBIS document {norm_id} has no linked PDF")
@@ -377,16 +384,24 @@ class LDBISClient(HttpClient):
         """Return the identifier of the law an amending act or a correction changes, or "".
 
         It is the law whose history get_reforms gives the act, the latest enactment of the
-        title the act names published on or before it, as RM-2006-13-11057 is for 30409."""
+        title the act names published on or before it, as RM-2006-13-11057 is for 30409.
+
+        Only a law the corpus holds is named: amends lists files of this repo (SPEC §Amending
+        acts). LDBIS keeps active some amendments of a law it marks repealed, such as the 2004
+        amendment 9380 of the 1998 waste law, and 24 laws in scope have no PDF to read."""
         card = parse_card(meta_data, norm_id)
         law = _amended_title(card["title"])
         if not law:
             return ""
-        enactments, _ = _family(
-            card, law, lambda related_id: parse_card(self.get_metadata(related_id), related_id)
-        )
+
+        def card_by_id(related_id: str) -> dict[str, Any]:
+            return parse_card(self.get_metadata(related_id), related_id)
+
+        enactments, _ = _family(card, law, card_by_id)
         enacted = _enacted_before(card, enactments)
-        return canonical_identifier(enacted) if enacted else ""
+        if not enacted or not enacted["pdf_name"] or not _belongs(enacted, card_by_id):
+            return ""
+        return canonical_identifier(enacted)
 
     def discover_scope(self) -> list[str]:
         """Return IDs from the official advanced-search result set.
