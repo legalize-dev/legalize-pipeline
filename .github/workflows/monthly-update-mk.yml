@@ -51,7 +51,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes tesseract-ocr
 
-      - uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9 # v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/legalize/mk-ocr/tessdata
           key: mk-tessdata-${{ hashFiles('src/legalize/fetcher/mk/assets/tessdata_manifest.json') }}
