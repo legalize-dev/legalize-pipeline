@@ -62,15 +62,32 @@ jobs:
       - name: Prepare Macedonian OCR assets
         run: python -c "from pathlib import Path; from legalize.fetcher.mk.ocr import prepare_assets; prepare_assets(Path.home() / '.cache/legalize/mk-ocr')"
 
+      # The update skips a record whose card still gives what data-mk/json holds, so it
+      # reads only what changed. A fresh runner has no such JSON, and without it every law
+      # the window's acts link to is fetched and OCR'd again: 518 cards for 2026-09-10 alone.
+      # shortcut: this is the bootstrap's JSON, so a record changed since is read again on
+      # every run; upload a newer data-mk/json to the release when a run passes an hour.
+      - name: Restore the bootstrap's fetched records
+        run: |
+          mkdir data-mk
+          curl -fsSL https://github.com/legalize-dev/legalize-mk/releases/download/pipeline-data/mk-json.tar.zst \
+            | tar --zstd -xf - -C data-mk
+
+      # Without a date the daily starts after the newest Source-Date in the repo and looks
+      # back 10 days at most (MAX_LOOKBACK_DAYS), which from the 1st of a month skips the
+      # first three weeks of the one before. So the window is named: 75 days, the two
+      # months before, so one failed run loses nothing. A day already published commits
+      # nothing.
       - name: Run monthly update
         env:
           INPUT_DATE: ${{ inputs.date }}
         run: |
-          DATE_FLAG=""
           if [ -n "$INPUT_DATE" ]; then
-            DATE_FLAG="--date $INPUT_DATE"
+            WINDOW="--date $INPUT_DATE"
+          else
+            WINDOW="--since $(date -u -d '75 days ago' +%F)"
           fi
-          legalize daily -c mk --repo-path repos/mk $DATE_FLAG
+          legalize daily -c mk --repo-path repos/mk --data-dir data-mk $WINDOW
 
       - name: Push generated commits
         if: success()
