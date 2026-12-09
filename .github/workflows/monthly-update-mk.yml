@@ -25,19 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
-      - uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3
-        id: app-token
-        with:
-          app-id: ${{ secrets.LEGALIZE_APP_ID }}
-          private-key: ${{ secrets.LEGALIZE_APP_PRIVATE_KEY }}
-          owner: legalize-dev
-          repositories: legalize-mk
-
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: legalize-dev/legalize-mk
           path: repos/mk
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
           fetch-depth: 0
           filter: tree:0
@@ -88,6 +79,17 @@ jobs:
             WINDOW="--since $(date -u -d '75 days ago' +%F)"
           fi
           legalize daily -c mk --repo-path repos/mk --data-dir data-mk $WINDOW
+
+      # Minted here and not at the start: an App token lives about an hour, and a window
+      # of 75 days at one LDBIS request every two seconds takes longer than that. The
+      # corpus is public, so reading it needed no token.
+      - uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3
+        id: app-token
+        with:
+          app-id: ${{ secrets.LEGALIZE_APP_ID }}
+          private-key: ${{ secrets.LEGALIZE_APP_PRIVATE_KEY }}
+          owner: legalize-dev
+          repositories: legalize-mk
 
       - name: Push generated commits
         if: success()
