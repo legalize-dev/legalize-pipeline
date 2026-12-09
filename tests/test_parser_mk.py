@@ -1518,6 +1518,27 @@ def test_a_card_read_by_discovery_is_not_downloaded_again_by_the_fetch(monkeypat
     assert len(reads) == 1
 
 
+def test_the_pdf_comes_from_the_card_opened_for_it_not_from_one_read_earlier(monkeypatch):
+    # LDBIS names the PDF after the session. The link on a card read earlier, by discovery or
+    # by another law's chain, holds by now the last law that session opened.
+    def card(session):
+        return _MK_CARD + f'<a href="/PdfFiles/{session}.pdf">PDF</a>'
+
+    earlier = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    monkeypatch.setattr(earlier, "_get", lambda url: card("earlier").encode())
+    cached = earlier.get_metadata("30409")
+
+    reads = []
+    fetch = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
+    monkeypatch.setattr(fetch, "_get", lambda url: reads.append(url) or card("fetch").encode())
+    fetch.get_text("30409", cached)
+
+    assert reads == [
+        "https://ldbis.pravda.gov.mk/PregledNaZakon.aspx?id=30409",
+        "https://ldbis.pravda.gov.mk/PdfFiles/fetch.pdf",
+    ]
+
+
 def test_a_card_served_in_another_language_is_not_kept_for_the_next_read(monkeypatch):
     client = LDBISClient(base_url="https://ldbis.pravda.gov.mk")
     pages = iter([_SQ_CARD, _SQ_CARD, _SQ_CARD, _MK_CARD])
