@@ -726,7 +726,11 @@ def test_pdf_parser_applies_post_fixes_before_emitting_text(monkeypatch):
 def test_norm_parser_runs_post_fixes_after_full_pdf_processing(monkeypatch, tmp_path):
     from legalize.fetcher.mk import ocr
 
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2013-187-30412")
+    card = FIXTURE.read_text().replace(
+        "Закон за тестирање",
+        "Закон за задолжително капитално финансирано пензиско осигурување",
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2013-187-30412")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
     monkeypatch.setattr(
         ocr,
@@ -965,7 +969,11 @@ def test_a_tables_rows_render_as_one_pipe_table(monkeypatch, tmp_path):
     from legalize.fetcher.mk import ocr
     from legalize.transformer.markdown import render_paragraphs
 
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2013-187-30412")
+    card = FIXTURE.read_text().replace(
+        "Закон за тестирање",
+        "Закон за задолжително капитално финансирано пензиско осигурување",
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2013-187-30412")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
     lines = ["Член 3", "| A | B |", "| --- | --- |", "| 1 | 2 |", ocr.PARAGRAPH]
     lines += ["| C |", "| --- |", ocr.PARAGRAPH, "Член 4"]
@@ -997,7 +1005,13 @@ def test_article_2_of_the_pension_law_has_three_whole_list_items(monkeypatch, tm
     # The first two pages of RM-2012-98-25996, a text-layer PDF, where each list item of
     # Член 2 wraps over two printed lines.
     pdf = Path(__file__).parent / "fixtures" / "mk" / "raw" / "RM-2012-98-25996-p1-2.pdf"
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2012-98-25996")
+    card = (
+        FIXTURE.read_text()
+        .replace("Закон за тестирање", "Закон за пензиското и инвалидското осигурување")
+        .replace("187/2013", "98/2012")
+        .replace("30.12.2013", "01.08.2012")
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2012-98-25996")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
 
     blocks, _ = LDBISTextParser().parse_norm_text(pdf.read_bytes(), "25996", metadata)
@@ -1018,7 +1032,11 @@ def test_article_2_of_the_pension_law_has_three_whole_list_items(monkeypatch, tm
 def test_wrapped_lines_join_into_paragraphs_as_the_published_corpus_did(monkeypatch, tmp_path):
     from legalize.fetcher.mk import ocr
 
-    metadata = LDBISMetadataParser().parse(FIXTURE.read_bytes(), "RM-2013-187-30412")
+    card = FIXTURE.read_text().replace(
+        "Закон за тестирање",
+        "Закон за задолжително капитално финансирано пензиско осигурување",
+    )
+    metadata = LDBISMetadataParser().parse(card.encode(), "RM-2013-187-30412")
     monkeypatch.setenv("LEGALIZE_MK_OCR_CACHE", str(tmp_path))
     # RM-2010-50-19233, page 1, as its text layer wraps it.
     lines = [
@@ -1549,3 +1567,363 @@ def test_a_card_served_in_another_language_is_not_kept_for_the_next_read(monkeyp
         client.get_metadata("30409")
 
     assert parse_card(client.get_metadata("30409"), "30409")["title"] == "Закон за тестирање"
+
+
+def test_footnote_star_markers_are_escaped_so_markdown_does_not_italicize():
+    from legalize.fetcher.mk.parser import _paragraphs
+
+    lines = [
+        "Во Законот за енергетска ефикасност (*) се додава (**) нова одредба (*).",
+        "| Наслов (*) | Опис (**) |",
+        "| --- | --- |",
+    ]
+    paragraphs = _paragraphs(lines, "\x1e")
+
+    assert paragraphs[0].text == (
+        r"Во Законот за енергетска ефикасност (\*) се додава (\*\*) нова одредба (\*)."
+    )
+    assert paragraphs[1].text == r"| Наслов (\*) | Опис (\*\*) |" + "\n| --- | --- |"
+    assert _table_to_markdown([["Наслов (*)", "Опис (**)"]]) == (
+        r"| Наслов (\*) | Опис (\*\*) |" + "\n| --- | --- |"
+    )
+
+
+def test_three_layer_verifier_catches_non_cyrillic_wrong_issue_and_wrong_law():
+    from legalize.fetcher.mk.parser import verify_extracted_text
+    from legalize.models import NormMetadata, NormStatus, Paragraph, Rank
+
+    meta = NormMetadata(
+        title="Закон за изменување и дополнување на Законот за студентскиот стандард",
+        short_title="Закон за студентскиот стандард",
+        identifier="RM-2013-120-29332",
+        country="mk",
+        rank=Rank("Закон"),
+        publication_date=date(2013, 8, 30),
+        status=NormStatus.IN_FORCE,
+        department="Собрание на Република Македонија",
+        source="https://ldbis.pravda.gov.mk/PregledNaZakon.aspx?id=29332",
+        extra=(("gazette_issue", "120/2013"),),
+    )
+
+    # Layer 1: non-Cyrillic PDF (foreign language or Latin-garbled OCR)
+    albanian = [
+        Paragraph(
+            css_class="parrafo",
+            text="LIGJ PËR NDRYSHIMIN DHE PLOTËSIMIN E LIGJIT PËR AKADEMINË E SPORTIT Neni 1",
+        )
+    ]
+    with pytest.raises(ValueError, match="not Macedonian Cyrillic"):
+        verify_extracted_text(albanian, meta)
+
+    # Layer 2: printed gazette issue on page 1 contradicts card gazette_issue
+    valid_opening = [
+        Paragraph(css_class="titulo", text="ЗАКОН ЗА СТУДЕНТСКИОТ СТАНДАРД"),
+        Paragraph(
+            css_class="parrafo",
+            text="Во Законот за студентскиот стандард се менува членот 1.",
+        ),
+    ]
+    with pytest.raises(ValueError, match="prints gazette issue 119/2013, expected 120/2013"):
+        verify_extracted_text(
+            valid_opening,
+            meta,
+            page1_raw="Службен весник на РМ, бр. 119 од 29.08.2013 година",
+        )
+
+    # Layer 3: body law title contradicts card title even with matching gazette issue
+    wrong_law = [
+        Paragraph(css_class="titulo", text="ЗА ИНДУСТРИСКИ - ЗЕЛЕНИ ЗОНИ"),
+        Paragraph(
+            css_class="parrafo",
+            text="Со овој закон се уредуваат условите за индустриски зелени зони.",
+        ),
+    ]
+    with pytest.raises(ValueError, match="appears to be a different law"):
+        verify_extracted_text(wrong_law, meta)
+
+    # Valid law passes all three layers
+    verify_extracted_text(
+        valid_opening,
+        meta,
+        page1_raw="Службен весник на РМ, бр. 120 од 30.08.2013 година",
+    )
+
+
+def test_read_column_keeps_macedonian_lines_when_english_has_higher_column_confidence(
+    monkeypatch, tmp_path
+):
+    import numpy as np
+    from legalize.fetcher.mk import ocr
+
+    def _ln(words, conf, top):
+        return {
+            "words": words,
+            "confs": [conf] * len(words),
+            "spans": [(i * 10, i * 10 + 8) for i in range(len(words))],
+            "conf": conf,
+            "top": top,
+            "bottom": top + 20,
+        }
+
+    mkd_lines = [
+        _ln(["Врз", "основа", "на", "член", "75", "ставови", "1", "и", "2"], 60, 10),
+        _ln(["од", "Уставот", "на", "Република", "Македонија"], 62, 40),
+    ]
+    eng_lines = [
+        _ln(["Bp3", "ocroBa", "Ha", "wien", "75", "crasosn", "1", "u", "2"], 82, 10),
+        _ln(["on", "Ycrasor", "Ha", "Peny6nnka", "Makefionuja"], 84, 40),
+    ]
+    monkeypatch.setattr(ocr, "without_rules", lambda gray, wide=False: gray)
+    monkeypatch.setattr(
+        ocr,
+        "tesseract_lines",
+        lambda png, lang, psm, tessdata="": mkd_lines if lang == "mkd" else eng_lines,
+    )
+
+    png = str(tmp_path / "col.png")
+    rows, unread = ocr.read_column(np.full((80, 200), 255, dtype=np.uint8), png, [], "block")
+
+    text = " ".join(w for row in rows for w, _ in row)
+    assert "Уставот" in text and "Република" in text and "Peny6nnka" not in text
+    assert unread == 0
+
+
+def test_read_column_still_uses_foreign_shortcut_for_pure_english_column(monkeypatch, tmp_path):
+    import numpy as np
+    from legalize.fetcher.mk import ocr
+
+    def _ln(words, conf, top):
+        return {
+            "words": words,
+            "confs": [conf] * len(words),
+            "spans": [(i * 10, i * 10 + 8) for i in range(len(words))],
+            "conf": conf,
+            "top": top,
+            "bottom": top + 20,
+        }
+
+    mkd_lines = [
+        _ln(["Аџзашоск", "уоп", "Ехрепшплеп", "теш", "иштетејог"], 48, 10),
+        _ln(["есшратепе", "фог", "тне", "Рагтјез", "цпдег"], 50, 40),
+    ]
+    eng_lines = [
+        _ln(["Article", "1", "The", "Contracting", "Parties"], 91, 10),
+        _ln(["shall", "cooperate", "under", "this", "Agreement"], 92, 40),
+    ]
+    monkeypatch.setattr(ocr, "without_rules", lambda gray, wide=False: gray)
+    monkeypatch.setattr(
+        ocr,
+        "tesseract_lines",
+        lambda png, lang, psm, tessdata="": mkd_lines if lang == "mkd" else eng_lines,
+    )
+
+    png = str(tmp_path / "col.png")
+    rows, unread = ocr.read_column(np.full((80, 200), 255, dtype=np.uint8), png, [], "block")
+
+    text = " ".join(w for row in rows for w, _ in row)
+    assert "Contracting Parties" in text and "Agreement" in text
+    assert unread == 0
+
+
+def test_read_column_ignores_low_conf_cyrillic_gibberish_and_splits_mixed_treaty_page(
+    monkeypatch, tmp_path
+):
+    import numpy as np
+    from legalize.fetcher.mk import ocr
+
+    def _ln(words, conf, top):
+        return {
+            "words": words,
+            "confs": [conf] * len(words),
+            "spans": [(i * 10, i * 10 + 8) for i in range(len(words))],
+            "conf": conf,
+            "top": top,
+            "bottom": top + 20,
+        }
+
+    # Case 1: Pure English page where mkd emits 32%-conf gibberish with stray vocab words
+    mkd_gibberish = [
+        _ln(["Ербил", "зид", "тое", "ааа", "Пад", "матат"], 32, 10),
+        _ln(["веј", "тие", "атлети", "барс", "Водите"], 33, 40),
+    ]
+    eng_clean = [
+        _ln(["Article", "11"], 95, 10),
+        _ln(["The", "Parties", "undertake", "to", "recognise"], 96, 40),
+    ]
+    monkeypatch.setattr(ocr, "without_rules", lambda gray, wide=False: gray)
+    monkeypatch.setattr(
+        ocr,
+        "tesseract_lines",
+        lambda png, lang, psm, tessdata="": mkd_gibberish if lang == "mkd" else eng_clean,
+    )
+    rows, unread = ocr.read_column(
+        np.full((80, 200), 255, dtype=np.uint8), str(tmp_path / "p3.png"), [], "block"
+    )
+    assert "Article 11" in " ".join(w for r in rows for w, _ in r)
+    assert unread == 0
+
+    # Case 2: Mixed treaty page — Macedonian enactment at top, English treaty below
+    mkd_mixed = [
+        _ln(["Врз", "основа", "на", "член", "75", "ставови", "1", "и", "2"], 68, 10),
+        _ln(["од", "Уставот", "на", "Република", "Македонија"], 70, 40),
+        _ln(["Спгсаро", "1944"], 45, 90),
+        _ln(["Агис1е", "I"], 44, 120),
+    ]
+    eng_mixed = [
+        _ln(["Bp3", "ocroBa", "Ha", "wien", "75", "crasosn", "1", "u", "2"], 76, 10),
+        _ln(["on", "Ycrasor", "Ha", "Peny6nnka", "Makefionuja"], 78, 40),
+        _ln(["(Chicago,", "1944)"], 96, 90),
+        _ln(["Article", "I"], 95, 120),
+    ]
+    monkeypatch.setattr(
+        ocr,
+        "tesseract_lines",
+        lambda png, lang, psm, tessdata="": mkd_mixed if lang == "mkd" else eng_mixed,
+    )
+    rows, unread = ocr.read_column(
+        np.full((160, 200), 255, dtype=np.uint8), str(tmp_path / "p0.png"), [], "block"
+    )
+    text = " ".join(w for r in rows for w, _ in r)
+    assert "Уставот на Република Македонија" in text
+    assert "(Chicago, 1944)" in text and "Article I" in text
+    assert "Спгсаро" not in text
+    assert unread == 0
+
+
+def test_read_column_upscale_fallback_and_reverse_mixed_column(monkeypatch, tmp_path):
+    import numpy as np
+    from legalize.fetcher.mk import ocr
+
+    def _ln(words, conf, top):
+        return {
+            "words": words,
+            "confs": [conf] * len(words),
+            "spans": [(i * 10, i * 10 + 8) for i in range(len(words))],
+            "conf": conf,
+            "top": top,
+            "bottom": top + 20,
+        }
+
+    # Case 1: 1.5x upscale fallback succeeds on real tesseract_lines-shaped dicts (no "height" key)
+    calls = {"mkd": 0}
+    mkd_low = [_ln(["слаб", "шум"], 30, 10)]
+    mkd_up = [
+        _ln(["Врз", "основа", "на", "член", "75", "ставови", "1", "и", "2"], 88, 15),
+        _ln(["од", "Уставот", "на", "Република", "Македонија"], 90, 60),
+    ]
+    eng_garble = [
+        _ln(["Bp3", "ocroBa", "Ha", "wien", "75", "crasosn"], 78, 10),
+        _ln(["on", "Ycrasor", "Ha", "Peny6nnka", "Makefionuja"], 80, 40),
+    ]
+
+    def _fake_tess(png, lang, psm, tessdata=""):
+        if lang == "mkd":
+            calls["mkd"] += 1
+            return mkd_low if calls["mkd"] == 1 else [dict(ln) for ln in mkd_up]
+        return eng_garble
+
+    monkeypatch.setattr(ocr, "without_rules", lambda gray, wide=False: gray)
+    monkeypatch.setattr(ocr, "tesseract_lines", _fake_tess)
+    rows, unread = ocr.read_column(
+        np.full((80, 200), 255, dtype=np.uint8), str(tmp_path / "up.png"), [], "block"
+    )
+    text = " ".join(w for r in rows for w, _ in r)
+    assert calls["mkd"] == 2
+    assert "Уставот на Република Македонија" in text and "Peny6nnka" not in text
+    assert unread == 0
+
+    # Case 2: Reverse-order mixed column (English top -> Macedonian bottom, like RM-1997-11-4650 p.7)
+    mkd_rev = [
+        _ln(["Агис1е", "32", "Тне", "Соипс!", "оѓ", "Еџгоре"], 44, 10),
+        _ln(["Јпуед", "ѓо", "5јрп", "ог", "асседе", "го", "Шј5"], 45, 40),
+        _ln(
+            ["Рамковна", "конвенција", "за", "заштита", "на", "националните", "малцинства"], 93, 90
+        ),
+        _ln(["Државите", "членки", "на", "Советот", "на", "Европа"], 92, 120),
+    ]
+    eng_rev = [
+        _ln(["Article", "32", "The", "Council", "of", "Europe"], 96, 10),
+        _ln(["invited", "to", "sign", "or", "accede", "to", "this"], 97, 40),
+        _ln(["PamkoBRa", "KOHBEeHL", "3a", "3aliTUTa", "Ha", "ManyuHeTea"], 47, 90),
+        _ln(["Apxasute", "4neHku", "Ha", "CoseToT", "Ha", "EBpona"], 51, 120),
+    ]
+    monkeypatch.setattr(
+        ocr,
+        "tesseract_lines",
+        lambda png, lang, psm, tessdata="": mkd_rev if lang == "mkd" else eng_rev,
+    )
+    rows, unread = ocr.read_column(
+        np.full((160, 200), 255, dtype=np.uint8), str(tmp_path / "rev.png"), [], "block"
+    )
+    text = " ".join(w for r in rows for w, _ in r)
+    assert "Article 32 The Council of Europe" in text
+    assert "Рамковна конвенција за заштита на националните малцинства" in text
+    assert "PamkoBRa" not in text
+    assert unread == 0
+
+
+def test_without_page_edges_strips_garbled_republic_macedonia_headers():
+    from legalize.fetcher.mk.ocr import without_page_edges
+
+    # Full single-column garbled running head (RM-2000-28-5825, RM-1998-15-5175)
+    page_full = (
+        "Crp. 2-Bp. 28 Cnyx6en sechnx Ha Pemy6nnka Maxegonuja - MefyRapogiK JOrosopR 11 anp=n 2000\n"
+        "Article I\n"
+        "The Contracting Parties agree as follows."
+    )
+    assert without_page_edges(page_full, 2, 10) == (
+        "Article I\nThe Contracting Parties agree as follows."
+    )
+
+    # Split two-column garbled running head (RM-1997-49-4499)
+    page_split = (
+        "Crp. 168 - Bp. 49 CayxGen sechuk Ha PenyGnuka\nAngiospermae\nSpecies list follows."
+    )
+    assert without_page_edges(page_split, 5, 20) == "Angiospermae\nSpecies list follows."
+
+
+def test_verify_extracted_text_handles_macedonian_je_and_leading_zero_issue():
+    from datetime import date
+
+    from legalize.fetcher.mk.parser import verify_extracted_text
+    from legalize.models import NormMetadata, NormStatus, Paragraph, Rank
+
+    # Both titles contain "Македонија" — ј must stay in the word so "македонија" is stopped
+    # and cannot create a false-positive shared stem "макед".
+    meta = NormMetadata(
+        identifier="RM-2013-07-99999",
+        title="Закон за ветеринарно здравство на Република Македонија",
+        short_title="Закон за ветеринарно здравство",
+        country="mk",
+        rank=Rank("Закон"),
+        publication_date=date(2013, 1, 15),
+        status=NormStatus.IN_FORCE,
+        department="Собрание на Република Македонија",
+        source="https://ldbis.pravda.gov.mk/PregledNaZakon.aspx?id=99999",
+        extra=(("gazette_issue", "07/2013"),),
+    )
+    wrong_body = [
+        Paragraph(css_class="titulo", text="ЗАКОН ЗА ЦАРИНСКА УПРАВА НА РЕПУБЛИКА МАКЕДОНИЈА"),
+        Paragraph(css_class="parrafo", text="Член 1. Со овој закон се уредува царинската управа."),
+    ]
+    with pytest.raises(ValueError, match="different law"):
+        verify_extracted_text(
+            wrong_body,
+            meta,
+            page1_raw="Службен весник на РМ, бр. 7 од 15.01.2013 година",
+        )
+
+    # Matching title + leading-zero gazette_issue ("07/2013" vs printed "7/2013") passes cleanly.
+    right_body = [
+        Paragraph(
+            css_class="titulo", text="ЗАКОН ЗА ВЕТЕРИНАРНО ЗДРАВСТВО НА РЕПУБЛИКА МАКЕДОНИЈА"
+        ),
+        Paragraph(
+            css_class="parrafo", text="Член 1. Со овој закон се уредува ветеринарното здравство."
+        ),
+    ]
+    verify_extracted_text(
+        right_body,
+        meta,
+        page1_raw="Службен весник на РМ, бр. 7 од 15.01.2013 година",
+    )
