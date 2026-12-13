@@ -31,23 +31,28 @@ MASTHEAD_LINE = re.compile(
 )
 CODE = re.compile(r"^\d{11}$")
 FOOTER = re.compile(r"^(\d+)\s*(?:од|on|op|oa|og|0a|of)\s*(\d+)[.!,:;]?$", re.I)
+_GARBLED_GAZETTE_HEADER = re.compile(
+    r"(?:C[narc][uy]\w{0,2}|Chyx)[^\s]{1,12}\s+[A-Za-z0-9]{4,10}\s+"
+    r"(?:Ha|1a|na|ua|va|wa)\s+P[ae]m?[nr]?y\w+",
+    re.I,
+)
 GAZETTE_HEADER = re.compile(
     r"(?:Службен\s+(?:весник|лист)\s+на\b|"
     r"(?:Cny|Chyx)[^\s]{1,15}\s+Be\w+\s+Ha\s+PM\b|"
-    r"CII\w+\s+BECH\w+\s+HA\s+PEMYB\w+)",
+    r"CII\w+\s+BECH\w+\s+HA\s+PEMYB\w+|" + _GARBLED_GAZETTE_HEADER.pattern + r")",
     re.I,
 )
 GAZETTE_DATE = re.compile(
     r"(?:\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b|"
-    r"\b\d{1,2}\s+[A-Za-zА-Яа-я]{2,10}1?\s+\d{4}\b)"
+    r"\b\d{1,2}\s+[A-Za-zА-Яа-я=]{2,15}1?\s+\d{4}\b)"
 )
 GAZETTE_ISSUE = re.compile(r"(?:бр|bp|6p|gp|op)\.?\s*\d+", re.I)
 GAZETTE_HEADER_START = re.compile(
-    r"^\s*(?:(?:Cip|Cp|Crp)\.?\s*\d+\s*[-–]\s*(?:Bp|6p)\.?\s*\d+|\d{1,5})?\s*"
-    r"(?:\d{1,2}\s+[A-Za-zА-Яа-я]{2,10}1?\s+\d{4}\s+)?"
+    r"^\s*(?:(?:Cip|Cp|Crp)\.?\s*\d+\s*[-–~]\s*(?:Bp|6p)\.?\s*\d+|\d{1,5})?\s*"
+    r"(?:\d{1,2}\s+[A-Za-zА-Яа-я=]{2,15}1?\s+\d{4}\s+)?"
     r"(?:Службен\s+(?:весник|лист)\s+на\b|"
     r"(?:Cny|Chyx)[^\s]{1,15}\s+Be\w+\s+Ha\s+PM\b|"
-    r"CII\w+\s+BECH\w+\s+HA\s+PEMYB\w+)",
+    r"CII\w+\s+BECH\w+\s+HA\s+PEMYB\w+|" + _GARBLED_GAZETTE_HEADER.pattern + r")",
     re.I,
 )
 
@@ -529,7 +534,7 @@ RUNNING_HEAD = re.compile(
 )
 PAGE_REF = re.compile(r"(?:Стр\.?|C(?:tp|rp|p)\.?)\s*\d", re.I)
 RUNNING_HEAD_DATE = re.compile(
-    r"\b\d{1,2}\s*[A-Za-zА-Яа-я]{2,15}1?\s*\d{4}\b|\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b",
+    r"\b\d{1,2}\s*[A-Za-zА-Яа-я=]{2,15}1?\s*\d{4}\b|\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b",
     re.I,
 )
 RUNNING_HEAD_SERIES = re.compile(
@@ -540,7 +545,9 @@ RUNNING_HEAD_SERIES = re.compile(
 )
 RUNNING_HEAD_MARKER = re.compile(
     r"(?:Службен\s*весник\s*на\b|СЛУЖБЕН\s*ВЕСНИК\s*НА|СЛУЖБЕНВЕСНИКНА|"
-    r"(?:Cny|Chyx)[^\s]{1,16}\s+Be\w+\s+Ha\s+PM\b|CII\w+\s+BECH\w+\s+HA\s+\w{3,20})",
+    r"(?:Cny|Chyx)[^\s]{1,16}\s+Be\w+\s+Ha\s+PM\b|CII\w+\s+BECH\w+\s+HA\s+\w{3,20}|"
+    + _GARBLED_GAZETTE_HEADER.pattern
+    + r")",
     re.I,
 )
 RUNNING_PAGE_NUMBER = re.compile(r"(?:Стр|C(?:tp|rp|p)|0p|op)\.?\s*(\d+)", re.I)
@@ -1556,30 +1563,104 @@ def column_confidence(lines):
     return sum(confs) / len(confs) if confs else 0
 
 
+def has_macedonian(ln):
+    """Whether a line holds recognizable Macedonian words (conf >= 50, at least three 4+ letter
+    Cyrillic words, at least two-thirds in the corpus vocabulary, and Macedonian trigram score).
+    Used to keep the whole-column foreign shortcut from discarding a Macedonian opening column on
+    noisy bilingual treaty scans without triggering on Cyrillic gibberish read off English pages."""
+    if ln["conf"] < 50:
+        return False
+    vocab()
+    words = ln["words"]
+    cores = [c for w in words if len(c := re.sub(r"[^\w]", "", w)) >= 4 and MK_WORD.match(c)]
+    return (
+        len(cores) >= 3
+        and sum(c.casefold() in VOCAB for c in cores) * 3 >= len(cores) * 2
+        and (s := letter_score(words)) is not None
+        and s >= FOREIGN_SCORE
+    )
+
+
+_GARBLE_WORD = re.compile(r"(?:[A-Za-z]\d+[A-Za-z]|[A-Za-z]{2,}[0-9]|[a-z][A-Z])")
+
+
+def _looks_like_cyrillic_garble(lines):
+    """Whether a Latin OCR reading looks like lookalike gibberish for Cyrillic (e.g. 'Peny6nnka',
+    'ocroBa', 'Bp3')."""
+    words = [w for ln in lines for w in ln["words"]]
+    return sum(1 for w in words if _GARBLE_WORD.search(w)) >= 3
+
+
 def read_column(gray, png, langs, mode, tessdata=""):
     """The (word, confidence) lines of one column of text, with png as the scratch file. The mode
     is "block" for text, "ruled" for a table whose rules are cleared more widely, and "cells" for
     a table read cell by cell."""
     import cv2
 
-    cv2.imwrite(png, without_rules(gray, wide=mode == "ruled"))
+    cleaned = without_rules(gray, wide=mode == "ruled")
+    cv2.imwrite(png, cleaned)
     psm = "11" if mode == "cells" else "3"
     mkd, eng = (
         [with_ones(ln) for ln in tesseract_lines(png, "mkd", psm, tessdata)],
         tesseract_lines(png, "eng", psm, tessdata),
     )
     partner = [(lang, tesseract_lines(png, lang, psm, tessdata)) for lang in langs]
+    best_lang = max([("eng", eng)] + partner, key=lambda c: column_confidence(c[1]))[1]
+    mkd_hits = [
+        ln for ln in mkd if has_macedonian(ln) and not GAZETTE_HEADER.search(" ".join(ln["words"]))
+    ]
+    if len(mkd_hits) < 2 and _looks_like_cyrillic_garble(best_lang):
+        up = cv2.resize(cleaned, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+        _, bw = cv2.threshold(up, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        cv2.imwrite(png, bw)
+        mkd_up = [with_ones(ln) for ln in tesseract_lines(png, "mkd", psm, tessdata)]
+        up_hits = [
+            ln
+            for ln in mkd_up
+            if has_macedonian(ln) and not GAZETTE_HEADER.search(" ".join(ln["words"]))
+        ]
+        if len(up_hits) >= 2:
+            # Scale upscaled coordinates back to the original image so they align with eng/partner.
+            for ln in mkd_up:
+                ln["top"] = int(ln["top"] / 1.5)
+                ln["bottom"] = int(ln["bottom"] / 1.5)
+                ln["spans"] = [(int(a / 1.5), int(b / 1.5)) for a, b in ln["spans"]]
+            mkd, mkd_hits = mkd_up, up_hits
     os.remove(png)
     # A column printed in one language is read by the model for that language. The Macedonian model
     # reads Romanian as "теш иштетејог, есшратепе|ог" at about 55 % sure, where the Romanian model
-    # is 85 % sure of the same lines, and a mixed column has no such clear winner.
-    best_lang = max([("eng", eng)] + partner, key=lambda c: column_confidence(c[1]))[1]
-    if column_confidence(best_lang) >= max(column_confidence(mkd) + COLUMN_MARGIN, COLUMN_SURE):
+    # is 85 % sure of the same lines, and a mixed column has no such clear winner. Never take the
+    # shortcut when the Macedonian model already recognizes real Macedonian lines in the column.
+    if len(mkd_hits) < 2 and column_confidence(best_lang) >= max(
+        column_confidence(mkd) + COLUMN_MARGIN, COLUMN_SURE
+    ):
         return [
             pairs
             for ln in best_lang
             if (pairs := without_noise(list(zip(ln["words"], ln["confs"], strict=True))))
         ], 0
+    # Mixed treaty column (Macedonian enactment above foreign treaty text, or foreign treaty text
+    # above Macedonian translation): if the head above the first recognized Macedonian line or the
+    # tail below the last recognized Macedonian line is clearly in the foreign language, take
+    # best_lang directly for that span instead of feeding it through the Macedonian line loop.
+    head_lines, tail_lines = [], []
+    if len(mkd_hits) >= 2:
+        first_mkd_y = min(ln["top"] for ln in mkd_hits)
+        mkd_head = [ln for ln in mkd if ln["bottom"] < first_mkd_y]
+        best_head = [ln for ln in best_lang if ln["bottom"] < first_mkd_y]
+        if best_head and column_confidence(best_head) >= max(
+            column_confidence(mkd_head) + COLUMN_MARGIN, COLUMN_SURE
+        ):
+            mkd = [ln for ln in mkd if ln["bottom"] >= first_mkd_y]
+            head_lines = best_head
+        last_mkd_y = max(ln["bottom"] for ln in mkd_hits)
+        mkd_tail = [ln for ln in mkd if ln["top"] > last_mkd_y]
+        best_tail = [ln for ln in best_lang if ln["top"] > last_mkd_y]
+        if best_tail and column_confidence(best_tail) >= max(
+            column_confidence(mkd_tail) + COLUMN_MARGIN, COLUMN_SURE
+        ):
+            mkd = [ln for ln in mkd if ln["top"] <= last_mkd_y]
+            tail_lines = best_tail
     lines, used, unread = [], set(), 0
     for ln in mkd:
         match = next((i for i, alt in enumerate(eng) if same_line(ln, alt)), None)
@@ -1636,7 +1717,7 @@ def read_column(gray, png, langs, mode, tessdata=""):
             lines.append(with_signs(ln, eng[match]))
     return [
         pairs
-        for ln in lines
+        for ln in [*head_lines, *lines, *tail_lines]
         if (pairs := without_noise(list(zip(ln["words"], ln["confs"], strict=True))))
     ], unread
 
@@ -1995,13 +2076,18 @@ def without_page_edges(text, page_number, page_count):
         if not line:
             continue
         if index in edge:
-            header = (
-                GAZETTE_HEADER_START.match(line)
-                and GAZETTE_HEADER.search(line)
-                and GAZETTE_DATE.search(line)
-                and GAZETTE_ISSUE.search(line)
-                and len(line.split()) <= 24
+            garbled_head = _GARBLED_GAZETTE_HEADER.search(line) and (
+                GAZETTE_DATE.search(line) or GAZETTE_ISSUE.search(line)
             )
+            header = (
+                garbled_head
+                or (
+                    GAZETTE_HEADER_START.match(line)
+                    and GAZETTE_HEADER.search(line)
+                    and GAZETTE_DATE.search(line)
+                    and GAZETTE_ISSUE.search(line)
+                )
+            ) and len(line.split()) <= 24
             m = FOOTER.fullmatch(line.strip())
             if m:
                 number, total = map(int, m.groups())
@@ -2479,13 +2565,16 @@ def text_source_from_pdf(pdf_path: Path) -> str | None:
 def scanned_pages_path(pdf_path: Path) -> list[bool]:
     with pdfplumber.open(pdf_path) as pdf:
         return [
-            len(page.chars) < 300
-            and sum(
-                (image["x1"] - image["x0"]) * (image["bottom"] - image["top"])
-                for image in page.images
+            (len(page.chars) == 0 and bool(page.images))
+            or (
+                len(page.chars) < 300
+                and sum(
+                    (image["x1"] - image["x0"]) * (image["bottom"] - image["top"])
+                    for image in page.images
+                )
+                / (page.width * page.height)
+                > 0.15
             )
-            / (page.width * page.height)
-            > 0.15
             for page in pdf.pages
         ]
 
