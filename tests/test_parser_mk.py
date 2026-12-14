@@ -1927,3 +1927,47 @@ def test_verify_extracted_text_handles_macedonian_je_and_leading_zero_issue():
         meta,
         page1_raw="Службен весник на РМ, бр. 7 од 15.01.2013 година",
     )
+
+
+def test_escape_markdown_emphasis_prevents_stray_italics_on_ocr_forms_and_org_charts():
+    from markdown_it import MarkdownIt
+
+    from legalize.fetcher.mk.parser import _escape_markdown_emphasis, _paragraphs
+
+    md = MarkdownIt("commonmark").enable("table")
+    samples = [
+        # Scanned org chart (RSM-2023-190-64161)
+        "OFFICE OF THE COMMANDER _ 4_! CECGA001 _ PĘCGA001_.",
+        "HQ._SEEBRIG MANNING LIST DURING THE PEACE TIME (NS)_____",
+        "__OP-4/5/6___ КАНЦЕЛАРИЈА НА НАЧАЛНИКОТ",
+        # Scanned form footnote & underscores (RM-2012-66-25509, RM-2010-24-18891)
+        "preferencial ...*. Romanian version ... (autorizatia nr. _.._) ...*",
+        "* Additional production-cost estimates. *¥* Costs for modifications.",
+        # Table cell with OCR underscores (RM-2017-171-42654)
+        "| | _Žž_ |\n| --- | --- |\n| a | _—_ |",
+    ]
+    for raw in samples:
+        escaped = _escape_markdown_emphasis(raw)
+        html = md.render(escaped)
+        assert "<em>" not in html and "<strong>" not in html, (raw, escaped, html)
+        assert _escape_markdown_emphasis(escaped) == escaped
+
+    # Cross-line wrapped paragraph: line 1 and line 2 each have one delimiter, joined into one block.
+    paras = _paragraphs(
+        [
+            "preferencial ...*. Romanian version Exportatorul produselor",
+            "declara ca sunt de origine preferenciala ...*",
+        ],
+        "\x00",
+    )
+    assert len(paras) == 1
+    assert "<em>" not in md.render(paras[0].text)
+
+    # Harmless single/intraword/space-padded delimiters stay unescaped.
+    for safe in (
+        "movement certificate EUR_1 shall be issued",
+        "Износот е 5 * 10 денари",
+        "ДАТУМ: _____",
+        "footnote1* and footnote2* stay plain",
+    ):
+        assert _escape_markdown_emphasis(safe) == safe

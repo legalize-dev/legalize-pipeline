@@ -38,7 +38,9 @@ def _joined_hyphens(lines: list[str]) -> list[str]:
     return out
 
 
-FOOTNOTE_STARS = re.compile(r"\((\*+)\)")
+FOOTNOTE_STARS = re.compile(r"(?<!\\)\((\*+)\)")
+_STAR_RUN = re.compile(r"(?<!\\)\*+")
+_UNDER_RUN = re.compile(r"(?<!\\)_+")
 _CYRILLIC_RE = re.compile(r"[а-шА-ШѓЃјЈќЌљЉњЊџЏѕЅ]")
 _LATIN_RE = re.compile(r"[a-zA-ZëçËÇ]")
 _GAZETTE_HEADER_RE = re.compile(
@@ -99,9 +101,36 @@ _TITLE_STOPWORDS = frozenset(
 )
 
 
-def _escape_footnote_stars(text: str) -> str:
-    """Escape EU transposition footnote markers (*) and (**) so Markdown never italicizes them."""
-    return FOOTNOTE_STARS.sub(lambda m: "(" + r"\*" * len(m.group(1)) + ")", text)
+def _escape_markdown_emphasis(text: str) -> str:
+    """Escape unescaped ``*`` and ``_`` runs that CommonMark/GFM would render as italics or bold.
+
+    EU transposition footnote markers ``(*)`` / ``(**)`` are always escaped; any other
+    delimiter run in a paragraph or table block is escaped only when an opener precedes a
+    closer (leaving harmless ``EUR_1``, ``5 * 10``, or a single blank ``_____`` untouched).
+    """
+    out = FOOTNOTE_STARS.sub(lambda m: "(" + r"\*" * len(m.group(1)) + ")", text)
+    for pattern, char, forbid_intraword in ((_STAR_RUN, "*", False), (_UNDER_RUN, "_", True)):
+        runs: list[re.Match[str]] = []
+        first_opener: int | None = None
+        last_closer: int | None = None
+        for match in pattern.finditer(out):
+            prev = out[match.start() - 1] if match.start() > 0 else " "
+            nxt = out[match.end()] if match.end() < len(out) else " "
+            if prev.isspace() and nxt.isspace():
+                continue
+            if forbid_intraword and prev.isalnum() and nxt.isalnum():
+                continue
+            idx = len(runs)
+            runs.append(match)
+            if not nxt.isspace() and first_opener is None:
+                first_opener = idx
+            if not prev.isspace():
+                last_closer = idx
+        if first_opener is not None and last_closer is not None and first_opener < last_closer:
+            for match in reversed(runs):
+                escaped = ("\\" + char) * (match.end() - match.start())
+                out = out[: match.start()] + escaped + out[match.end() :]
+    return out
 
 
 def _title_stems(text: str) -> set[str]:
@@ -199,7 +228,7 @@ def _paragraphs(lines: list[str], paragraph_mark: str) -> list[Paragraph]:
     # which would end a pipe table after its first row. A paragraph mark ends a table, so two
     # tables in a row stay two. A row is "| cell | cell |" as with_tables writes it: OCR reads
     # a printed bracket as a bar ("|Option 3" in RM-2008-18-14566), and such a line is text.
-    for line in [*(_escape_footnote_stars(s) for s in _joined_hyphens(lines)), paragraph_mark]:
+    for line in [*_joined_hyphens(lines), paragraph_mark]:
         if TABLE_ROW.fullmatch(line):
             flush()
             rows.append(line)
@@ -238,7 +267,7 @@ def _paragraphs(lines: list[str], paragraph_mark: str) -> list[Paragraph]:
                 flush()
             words.append(line)
         after_heading = False
-    return out
+    return [Paragraph(css_class=p.css_class, text=_escape_markdown_emphasis(p.text)) for p in out]
 
 
 def _date(value: str) -> date:
@@ -265,11 +294,11 @@ def _table_to_markdown(rows: list[list[str | None]]) -> str:
         return ""
     width = max(len(row) for row in rows)
     padded = [row + [""] * (width - len(row)) for row in rows]
-    escaped = [[_escape_footnote_stars(cell.replace("|", "\\|")) for cell in row] for row in padded]
+    escaped = [[cell.replace("|", "\\|") for cell in row] for row in padded]
     separator = ["---"] * width
     lines = ["| " + " | ".join(escaped[0]) + " |", "| " + " | ".join(separator) + " |"]
     lines.extend("| " + " | ".join(row) + " |" for row in escaped[1:])
-    return "\n".join(lines)
+    return _escape_markdown_emphasis("\n".join(lines))
 
 
 class LDBISMetadataParser(MetadataParser):
@@ -331,7 +360,7 @@ class LDBISTextParser(TextParser):
                     if line:
                         css_class = "articulo" if re.match(r"^Член\s+\d+\b", line) else "parrafo"
                         paragraphs.append(
-                            Paragraph(css_class=css_class, text=_escape_footnote_stars(line))
+                            Paragraph(css_class=css_class, text=_escape_markdown_emphasis(line))
                         )
                 for table in page.find_tables():
                     table_markdown = _table_to_markdown(table.extract())
