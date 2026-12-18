@@ -33,8 +33,12 @@ def _parse_updated_ids(xml_data: bytes) -> list[str]:
     root = etree.fromstring(xml_data)
     if root.findtext("status/code") != "200":
         raise ValueError("BOE update index did not return status 200")
+    items = list(root.iter("item"))
+    # The BOE caps any answer at 10,000 items, with a 200 and no total.
+    if len(items) >= 10_000:
+        raise ValueError("BOE update index is truncated at 10,000 items")
     ids: list[str] = []
-    for item in root.iter("item"):
+    for item in items:
         ref = (item.findtext("identificador") or "").strip()
         if ref and not ref.startswith("DOUE-"):
             ids.append(ref)
@@ -224,6 +228,7 @@ def daily(
     config: Config,
     target_date: date | None = None,
     dry_run: bool = False,
+    since: date | None = None,
 ) -> int:
     """Daily processing: process BOE summary/summaries."""
     from legalize.fetcher.cache import FileCache
@@ -255,6 +260,7 @@ def daily(
         cc.repo_path,
         target_date,
         skip_weekdays=SKIP_WEEKDAYS["es"],
+        since=since,
     )
     if dates_to_process is None:
         console.print("[yellow]No last summary found. Use --date or run bootstrap.[/yellow]")
