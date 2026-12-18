@@ -478,7 +478,7 @@ def bootstrap(
     "--since",
     default=None,
     help="Process every day from this one to today (YYYY-MM-DD), past the usual lookback cap."
-    " Generic dailies and mk only: the way back after an outage longer than the cap.",
+    " Generic dailies, es and mk only: the way back after an outage longer than the cap.",
 )
 @click.option("--repo-path", default=None, help="Override output repo directory.")
 @click.option("--data-dir", default=None, help="Override data directory.")
