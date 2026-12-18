@@ -111,6 +111,38 @@ class TestParseUpdatedIds:
     def test_empty_window(self):
         assert _parse_updated_ids(UPDATED_XML_EMPTY) == []
 
+    def test_truncated_answer_is_not_a_complete_day(self):
+        """The BOE cuts at 10,000 with a 200; the rest of the day must not vanish."""
+        items = b"<item><identificador>BOE-A-2020-1</identificador></item>" * 10_000
+        xml = b"<response><status><code>200</code></status><data>%s</data></response>" % items
+        with pytest.raises(ValueError, match="truncated"):
+            _parse_updated_ids(xml)
+
+
+def test_update_index_asks_for_every_item(tmp_path):
+    """Without a limit the BOE returns 50: on 2026-11-17 it had updated 108 norms,
+    and a Catalan omnibus law reached only some of the laws it amended."""
+    from unittest.mock import patch
+
+    from legalize.fetcher.cache import FileCache
+    from legalize.fetcher.es.client import BOEClient
+    from legalize.fetcher.es.config import BOEConfig
+
+    with BOEClient(BOEConfig(), FileCache(tmp_path)) as client:
+        with patch.object(client, "_fetch", return_value=UPDATED_XML_EMPTY) as fetch:
+            client.get_updated(date(2026, 11, 16), date(2026, 11, 17))
+    assert fetch.call_args.args[0].endswith("?from=20261116&to=20261117&limit=-1")
+
+
+def test_daily_accepts_since():
+    """DaysDropped tells the operator to recover with --since; the CLI only
+    passes it to a daily whose signature takes it."""
+    import inspect
+
+    from legalize.fetcher.es.daily import daily
+
+    assert "since" in inspect.signature(daily).parameters
+
 
 class TestUpdatedNorms:
     def test_http_error_cannot_look_like_an_empty_day(self):

@@ -115,10 +115,13 @@ class BOEClient(HttpClient):
         i.e. when the BOE folded an amendment into the consolidated text — which is
         the only place the source states what actually changed. Never cached: the
         answer for a window keeps growing until the BOE finishes consolidating it.
+
+        ``limit=-1`` is not optional: without it the BOE answers with the first 50
+        and a 200, and a day it consolidates an omnibus law lists more than that.
         """
         path = (
             f"/api/legislacion-consolidada"
-            f"?from={start.strftime('%Y%m%d')}&to={end.strftime('%Y%m%d')}"
+            f"?from={start.strftime('%Y%m%d')}&to={end.strftime('%Y%m%d')}&limit=-1"
         )
         return self._fetch(self._build_url(path), bypass_cache=True)
 

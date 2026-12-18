@@ -103,11 +103,11 @@ jobs:
 
       # The resume cursor kept in .pipeline/<country>/state.json only advances over
       # days that finished clean, so a failed day is retried instead of skipped. A
-      # fresh runner has no such file; this carries it between runs. The cache is
-      # saved only when the job succeeds, and an evicted or missing one falls back
-      # to the cursor read from git, which is how the daily worked before.
+      # fresh runner has no such file; this carries it between runs. An evicted or
+      # missing cache falls back to the cursor read from git, which is how the
+      # daily worked before.
       - name: Restore the daily's resume state
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .pipeline/${{ matrix.country }}
           key: daily-state-${{ matrix.country }}-${{ github.run_id }}
@@ -124,7 +124,18 @@ jobs:
           fi
           legalize daily -c "$INPUT_COUNTRY" --repo-path "repos/$INPUT_COUNTRY" $DATE_FLAG --push
 
-      # `cancelled` (e.g. a slow country hitting the 55m timeout) is a state
+      # Saved on a red run too. DaysDropped fails the job after the state is
+      # written, to be red once; a cache that only kept green runs lost that
+      # state, so es restarted from the same stale cursor and failed the same
+      # way every day from 2026-12-08. The cursor never passes an unfinished
+      # day, so keeping the state of a failed run skips nothing.
+      - name: Save the daily's resume state
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .pipeline/${{ matrix.country }}
+          key: daily-state-${{ matrix.country }}-${{ github.run_id }}
+
       # `if: failure()` never catches, so a cancelled leg reads as neither
       # pass nor fail anywhere that checks job status. This step runs
       # specifically on cancellation and fails the job outright so it shows
