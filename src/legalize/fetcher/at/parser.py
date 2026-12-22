@@ -398,17 +398,33 @@ class RISMetadataParser(MetadataParser):
         if isinstance(refs, dict):
             refs = [refs]
 
-        # Prefer the Norm (header) entry; fall back to first entry
-        norm_ref = next(
-            (
-                r
-                for r in refs
-                if r["Data"]["Metadaten"]["Bundesrecht"]["BrKons"].get("Dokumenttyp") == "Norm"
-            ),
-            refs[0] if refs else None,
-        )
-        if not norm_ref:
+        def _brkons(ref: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return ref["Data"]["Metadaten"]["Bundesrecht"]["BrKons"]
+            except (KeyError, TypeError):
+                return {}
+
+        def _akra(ref: dict[str, Any]) -> date | None:
+            return _parse_date(_brkons(ref).get("Ausserkrafttretensdatum", ""))
+
+        def _ikra(ref: dict[str, Any]) -> date | None:
+            return _parse_date(_brkons(ref).get("Inkrafttretensdatum", ""))
+
+        # A law whose header text has been reissued has several Norm records.
+        # The current one is the only one not repealed; if all were replaced,
+        # it is the one that took effect last. Fall back to the first entry.
+        norm_refs = [r for r in refs if _brkons(r).get("Dokumenttyp") == "Norm"]
+        if not norm_refs:
+            norm_refs = refs[:1]
+        if not norm_refs:
             raise ValueError(f"No metadata found for Gesetzesnummer {norm_id}")
+        in_force_refs = [r for r in norm_refs if not _akra(r)]
+        if in_force_refs:
+            norm_ref = in_force_refs[0]
+        else:
+            norm_ref = max(norm_refs, key=lambda r: _ikra(r) or date.min)
+        # Publication date is the original publication: earliest Norm header.
+        earliest_ref = min(norm_refs, key=lambda r: _ikra(r) or date.max)
 
         br = norm_ref["Data"]["Metadaten"]["Bundesrecht"]
         brkons = br["BrKons"]
@@ -422,8 +438,8 @@ class RISMetadataParser(MetadataParser):
         typ_key = typ_raw.split("\u2013")[0].split("-")[0].strip()
         rango_str = RIS_TYP_TO_RANGO.get(typ_key, "sonstige")
 
-        ikra = _parse_date(brkons.get("Inkrafttretensdatum", ""))
-        akra = _parse_date(brkons.get("Ausserkrafttretensdatum", ""))
+        ikra = _ikra(earliest_ref)
+        akra = _akra(norm_ref)
         estado = NormStatus.REPEALED if akra else NormStatus.IN_FORCE
 
         geaendert = _parse_date(allgemein.get("Geaendert", ""))
