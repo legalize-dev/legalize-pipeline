@@ -229,7 +229,7 @@ def _process_one(
     if not blocks:
         raise ValueError(f"{norm_id}: parse_suvestine returned 0 blocks")
 
-    metadata = meta_parser.parse(enacted_xml, norm_id)
+    metadata = meta_parser.parse(blob, norm_id)
     norm = ParsedNorm(
         metadata=metadata,
         blocks=tuple(blocks),
