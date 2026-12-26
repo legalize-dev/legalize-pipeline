@@ -1411,15 +1411,16 @@ class UKMetadataParser(MetadataParser):
     def parse(self, data: bytes, norm_id: str) -> NormMetadata:
         data = _decode_maybe_gzipped(data)
         enacted_elsewhere = None
-        # Multi-version blobs are produced by the client.get_suvestine path;
-        # we pick the first (earliest) version's XML for metadata, since
-        # static fields like title and rank don't change across versions.
+        # A multi-version blob gives the same metadata as get_metadata: the latest
+        # version's, since a repeal shows in its title and text, with the act's
+        # date off the original.
         if data.lstrip().startswith(b"{") and b'"versions"' in data:
             blob = json.loads(data)
             versions = blob.get("versions") or []
             if not versions:
                 raise ValueError(f"{norm_id}: suvestine blob has no versions")
-            data = b64decode(versions[0]["xml_b64"])
+            data = b64decode(versions[-1]["xml_b64"])
+            enacted_elsewhere = versions[0]["effective_date"]
         else:
             data, enacted_elsewhere = open_envelope(data)
 
@@ -1465,8 +1466,7 @@ class UKMetadataParser(MetadataParser):
         if publication_date is None:
             publication_date = date(year, 1, 1)  # conservative fallback
 
-        # Status: In-force by default; mark repealed if every provision is.
-        status = _infer_status(doc_status, root)
+        status = _infer_status(title, root)
 
         # Correction slips — flatten to "Title (YYYY-MM-DD): URL; …".
         correction_slips: list[str] = []
@@ -1853,24 +1853,47 @@ def _norm_id_from_root(root: etree._Element) -> str | None:
     return f"{m.group(1)}-{int(m.group(2))}-{int(m.group(3))}"
 
 
-def _infer_status(doc_status: str, root: etree._Element) -> NormStatus:
+# legislation.gov.uk ends the title of a law that is wholly gone in how it went:
+# "(revoked)", "( repealed 1.11.1996)", or "(expired—not approved)" for an
+# instrument that lapsed because Parliament never approved it.
+_ENDED_TITLE_RE = re.compile(
+    r"\(\s*(?:(?P<repealed>repealed|revoked)\b[^()]*|[^()]*\bnot approved\s*)\)$", re.IGNORECASE
+)
+
+
+def _infer_status(title: str, root: etree._Element) -> NormStatus:
     """Best-effort status inference.
 
-    CLML does not carry a single "repealed" flag; partial repeals are
-    annotated on individual provisions. A Status attribute of "revoked"
-    or "repealed" on the root is the strongest signal; otherwise we
-    check whether every top-level Pblock/P1 carries a Status="repealed".
+    CLML has no document-level "repealed" flag, so the title's suffix is the
+    surest mark of a whole repeal. Without it, count the law's own provisions
+    that are repealed: not the ones it inserts into other laws, nor the regional
+    duplicates under ``<Versions>``.
     """
-    if doc_status in ("Revoked", "Repealed"):
+    ended = _ENDED_TITLE_RE.search(title)
+    if ended:
+        return NormStatus.REPEALED if ended["repealed"] else NormStatus.EXPIRED
+    leg = f"{{{NS['leg']}}}"
+    provisions = [
+        p
+        for p in root.iter(f"{leg}P1")
+        if next(p.iterancestors(f"{leg}BlockAmendment", f"{leg}Versions"), None) is None
+    ]
+    repealed = sum(map(_is_repealed, provisions))
+    if repealed and repealed == len(provisions):
         return NormStatus.REPEALED
-    statuses = [p.get("Status", "") for p in root.iter(f"{{{NS['leg']}}}P1")]
-    if statuses and all(s in ("repealed", "revoked") for s in statuses if s):
-        repealed = sum(1 for s in statuses if s in ("repealed", "revoked"))
-        if repealed and repealed == len(statuses):
-            return NormStatus.REPEALED
-        if repealed > len(statuses) * 0.5:
-            return NormStatus.PARTIALLY_REPEALED
+    if repealed > len(provisions) * 0.5:
+        return NormStatus.PARTIALLY_REPEALED
     return NormStatus.IN_FORCE
+
+
+def _is_repealed(provision: etree._Element) -> bool:
+    """Whether a provision has no words left.
+
+    A repealed provision keeps its number over a row of dots or nothing at all.
+    Its ``Status="Repealed"`` attribute is no guide: many of them lack it.
+    """
+    text = provision.xpath(".//text()[not(ancestor::leg:Pnumber)]", namespaces=NS)
+    return not any(ch.isalnum() for ch in "".join(text))
 
 
 def _count_images(root: etree._Element) -> int:

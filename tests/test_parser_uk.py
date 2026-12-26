@@ -168,6 +168,89 @@ class TestMetadata:
         assert norm_to_filepath(sct) == "uk-sct/asp-2021-11.md"
 
 
+# ─── Status ────────────────────────────────────────────────────
+
+LIVE = "<P1><Pnumber>1</Pnumber><P1para><Text>Words.</Text></P1para></P1>"
+DOTS = (
+    "<P1><Pnumber>2</Pnumber><P1para><P2><Pnumber>1</Pnumber>"
+    "<P2para><Text>. . . .</Text></P2para></P2></P1para></P1>"
+)
+EMPTY = "<P1><Pnumber>3</Pnumber><P1para><Text/></P1para></P1>"
+
+
+def _law(title: str, body: str = LIVE, after: str = "", dated: str = "") -> bytes:
+    return (
+        '<Legislation xmlns="http://www.legislation.gov.uk/namespaces/legislation"'
+        ' xmlns:ukm="http://www.legislation.gov.uk/namespaces/metadata"'
+        ' xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f"<ukm:Metadata><dc:title>{title}</dc:title>{dated}</ukm:Metadata>"
+        f"<Primary><Body>{body}</Body></Primary>{after}</Legislation>"
+    ).encode()
+
+
+def _status(*law: str) -> NormStatus:
+    return UKMetadataParser().parse(_law(*law), "ukpga-1976-81").status
+
+
+class TestStatus:
+    @pytest.mark.parametrize(
+        ("title", "status"),
+        [
+            ("Mental Health Act 1999 (repealed)", NormStatus.REPEALED),
+            ("The Dental Order 2015 (revoked)", NormStatus.REPEALED),
+            ("Education Act 1976 ( repealed 1.11.1996)", NormStatus.REPEALED),
+            ("Consolidated Fund Act 2000 (REPEALED 8.7.2002)", NormStatus.REPEALED),
+            ("The Sanctions Regulations 2021 (expired—not approved)", NormStatus.EXPIRED),
+            ("The Trade Regulations 2022 (replaced—not approved)", NormStatus.EXPIRED),
+            ("Statute Law (Repeals) Act 1978", NormStatus.IN_FORCE),
+            ("The Repealed Enactments (revoked) Order 1990", NormStatus.IN_FORCE),
+        ],
+    )
+    def test_from_the_end_of_the_title(self, title, status):
+        assert _status(title) == status
+
+    @pytest.mark.parametrize(
+        ("body", "status"),
+        [
+            (DOTS + EMPTY, NormStatus.REPEALED),
+            (DOTS + EMPTY + LIVE, NormStatus.PARTIALLY_REPEALED),
+            (DOTS + LIVE, NormStatus.IN_FORCE),
+        ],
+    )
+    def test_from_the_provisions_with_no_words_left(self, body, status):
+        assert _status("Finance Act 1973", body) == status
+
+    def test_only_the_laws_own_provisions_count(self):
+        """Not the sections it inserts into another Act, nor the regional duplicates."""
+        inserts = f"<P1><P1para><BlockAmendment>{LIVE * 3}</BlockAmendment></P1para></P1>"
+        duplicates = f"<Versions><Version>{LIVE * 3}</Version></Versions>"
+        status = _status("Finance Act 1973", DOTS * 2 + inserts, duplicates)
+        assert status == NormStatus.PARTIALLY_REPEALED
+
+    def test_a_bulk_bootstrap_reads_it_from_the_latest_version(self, tmp_path):
+        """The made version of a revoked instrument knows nothing of its revocation."""
+        from legalize.fetcher.uk.bootstrap import _EffectsIndex, _process_one
+        from legalize.storage import load_norma_from_json
+
+        made = _law("The Dental Order 2015", dated='<ukm:Made Date="2015-03-18"/>')
+        for path, document in (
+            ("enacted/2015/uksi-2015-735-enacted-data.xml", made),
+            (
+                "revised/uksi/2015/uksi-2015-735-historical-2024-01-01.xml",
+                _law("The Dental Order 2015 (revoked)", DOTS),
+            ),
+        ):
+            (tmp_path / path).parent.mkdir(parents=True)
+            (tmp_path / path).write_bytes(document)
+        effects = _EffectsIndex(tmp_path / "amendments")
+        _process_one(
+            "uksi-2015-735", tmp_path, effects, UKTextParser(), UKMetadataParser(), tmp_path
+        )
+        meta = load_norma_from_json(tmp_path / "json" / "uksi-2015-735.json").metadata
+        assert meta.status == NormStatus.REPEALED
+        assert meta.publication_date.isoformat() == "2015-03-18"
+
+
 # ─── Text parser ───────────────────────────────────────────────
 
 
