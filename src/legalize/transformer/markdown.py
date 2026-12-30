@@ -314,7 +314,9 @@ def render_norm_at_date(
                 version,
             )
         else:
-            version = get_block_at_date(block, target_date)
+            version = get_block_at_date(
+                block, target_date, latest_published=metadata.country == "es"
+            )
         if version is not None:
             version = replace(
                 version,

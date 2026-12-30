@@ -18,6 +18,7 @@ from rich.console import Console
 from legalize.committer.git_ops import GitRepo
 from legalize.committer.message import build_commit_info
 from legalize.config import Config
+from legalize.fetcher.es.parser import hold_pending
 from legalize.models import CommitType, NormStatus, ParsedNorm, Reform, TextState
 from legalize.pipeline import SKIP_WEEKDAYS, _with_last_amendment, finalize_daily
 from legalize.state.store import StateStore, resolve_dates_to_process
@@ -50,59 +51,130 @@ def _updated_norms(client, start: date, end: date) -> list[str]:
     return _parse_updated_ids(client.get_updated(start, end))
 
 
+def _stages(repo: GitRepo, grep: str) -> set[tuple[str, ...]]:
+    """(Norm-Id, Source-Id, Source-Date, Effective-Date, Commencement) of the commits that match."""
+    fields = "%x09".join(
+        f"%(trailers:key={key},valueonly,separator=)"
+        for key in ("Norm-Id", "Source-Id", "Source-Date", "Effective-Date", "Commencement")
+    )
+    history = repo._run(["log", f"--format={fields}%x00", f"--grep={grep}"], check=False)
+    return {
+        tuple(line.strip("\n").split("\t")) for line in history.split("\0") if line.count("\t") == 4
+    }
+
+
+def _taking_effect(repo: GitRepo, current_date: date) -> list[str]:
+    """Laws with an announced amendment that is in force tomorrow and whose wording is not in.
+
+    Nothing in the source says "this starts today": the BOE does not list the law
+    as updated on that day. The commit that announced the amendment does.
+    """
+    recorded = _stages(repo, "^Effective-Date: ")
+    done = {row[:4] for row in recorded if not row[4]}
+    return sorted(
+        {
+            row[0]
+            for row in recorded
+            if row[4]
+            and row[:4] not in done
+            and row[3] <= (current_date + timedelta(days=1)).isoformat()
+        }
+    )
+
+
+def _stage_key(reform: Reform) -> tuple[str, str, str]:
+    return (
+        reform.norm_id,
+        reform.date.isoformat(),
+        reform.effective_date.isoformat() if reform.effective_date else "",
+    )
+
+
+def _known_text(metadata, blocks: tuple, later: list[Reform], reform: Reform, today: date) -> tuple:
+    """The blocks as they stand when ``reform`` is committed.
+
+    Without the wording of the reforms this run commits after it. And with the
+    act's own text whole: parts of it that start later are in the file since the
+    act was published, and an amendment must not take them out.
+    """
+    unseen = {(r.norm_id, r.date, r.effective_date) for r in later}
+    amends = reform.norm_id != metadata.identifier
+    return tuple(
+        replace(
+            block,
+            versions=tuple(
+                replace(v, effective_date=v.publication_date)
+                if amends and v.norm_id == metadata.identifier and v.in_force_from > today
+                else v
+                for v in block.versions
+                if (v.norm_id, v.publication_date, v.effective_date) not in unseen
+            ),
+        )
+        for block in blocks
+    )
+
+
 def _commit_norm(repo: GitRepo, norm: ParsedNorm, current_date: date) -> int:
     """Append source versions; an older backfill must never replace a newer HEAD."""
     metadata = norm.metadata
     path = norm_to_filepath(metadata)
     existing = repo.has_file(path)
-    history = repo._run(
-        [
-            "log",
-            "--format=%(trailers:key=Source-Id,valueonly,separator=)%x09%(trailers:key=Source-Date,valueonly,separator=)%x09%(trailers:key=Effective-Date,valueonly,separator=)%x00",
-            f"--grep=^Norm-Id: {re.escape(metadata.identifier)}$",
-        ],
-        check=False,
-    )
-    stages = {
-        tuple(line.strip("\n").split("\t")) for line in history.split("\0") if line.count("\t") == 2
+    recorded = _stages(repo, f"^Norm-Id: {re.escape(metadata.identifier)}$")
+    stages = {row[1:4] for row in recorded if not row[4]}
+    announced = {row[1:4] for row in recorded if row[4]} - stages
+    tomorrow = current_date + timedelta(days=1)
+    lost = {stage for stage in announced if stage[2] <= tomorrow.isoformat()} - {
+        _stage_key(reform) for reform in norm.reforms
     }
-    published = [date.fromisoformat(day) for _, day, _ in stages if day]
+    if lost:
+        raise ValueError(
+            f"{metadata.identifier}: the source no longer has the announced {sorted(lost)}; reprocess this law"
+        )
+    published = [date.fromisoformat(day) for _, day, _ in stages | announced if day]
     head_date = max(published, default=date.min)
     previous = repo._run(["show", f"HEAD:{path}"], check=False) if existing else ""
     promoting = (
         'text_state: "as_enacted"' in previous and metadata.text_state is TextState.POINT_IN_TIME
     )
-    applicable = [reform for reform in norm.reforms if reform.date <= current_date]
+    blocks, applicable, held = hold_pending(
+        metadata,
+        tuple(
+            replace(
+                block,
+                versions=tuple(v for v in block.versions if v.publication_date <= current_date),
+            )
+            for block in norm.blocks
+        ),
+        [reform for reform in norm.reforms if reform.date <= current_date],
+        current_date,
+    )
     if promoting:
         # Earlier commits truthfully retain the original gazette body they published.
         applicable = applicable[-1:]
-    blocks = tuple(
-        replace(
-            block, versions=tuple(v for v in block.versions if v.publication_date <= current_date)
-        )
-        for block in norm.blocks
-    )
+
+    def missing(reform: Reform) -> bool:
+        key = _stage_key(reform)
+        return key not in stages and (promoting or (key[0], key[1], "") not in stages)
+
     commits = 0
-    for reform in applicable:
-        key = (
-            reform.norm_id,
-            reform.date.isoformat(),
-            reform.effective_date.isoformat() if reform.effective_date else "",
-        )
-        legacy = (key[0], key[1], "") in stages
-        if key in stages or (legacy and not promoting):
-            continue
-        if head_date > current_date or (reform.date < head_date and not promoting):
+    todo = [reform for reform in applicable if missing(reform)]
+    for index, reform in enumerate(todo):
+        starts_now = _stage_key(reform) in announced
+        if head_date > current_date or (
+            reform.date < head_date and not promoting and not starts_now
+        ):
             raise ValueError(
                 f"{metadata.identifier}: historical gap before published HEAD; reprocess this law before backfilling"
             )
+        # An announced amendment joins the text as it is now, with every act published since.
+        as_of = tomorrow if starts_now else reform.date
         markdown = render_norm_at_date(
             _with_last_amendment(metadata, reform),
-            blocks,
-            reform.date,
+            _known_text(metadata, blocks, todo[index + 1 :], reform, current_date),
+            as_of,
             include_all=not existing,
             source_id=reform.norm_id,
-            effective_date=reform.effective_date or reform.date,
+            effective_date=as_of if starts_now else reform.effective_date or reform.date,
         )
         changed = repo.write_and_add(path, markdown)
         if not changed and promoting:
@@ -116,8 +188,21 @@ def _commit_norm(repo: GitRepo, norm: ParsedNorm, current_date: date) -> int:
         if repo.commit(info, allow_empty=True):
             commits += 1
             existing = True
-            stages.add(key)
+            stages.add(_stage_key(reform))
             console.print(f"    [green]✓[/green] {info.subject}")
+    for reform in held:
+        if not existing or not missing(reform) or _stage_key(reform) in announced:
+            continue
+        if head_date > current_date:
+            raise ValueError(
+                f"{metadata.identifier}: {reform.norm_id} is older than published HEAD"
+            )
+        info = build_commit_info(
+            CommitType.REFORM, metadata, reform, norm.blocks, path, "", pending=True
+        )
+        if repo.commit(info, allow_empty=True):
+            commits += 1
+            console.print(f"    [green]✓[/green] {info.subject} (from {reform.effective_date})")
     if not commits and head_date <= current_date:
         commits += _commit_repeal_in_effect(repo, norm, path, previous, applicable, blocks)
     return commits
@@ -215,7 +300,7 @@ def _commit_reforms(
         logger.error(errors[-1], exc_info=True)
         return 0
     commits = 0
-    for norm_id in identifiers:
+    for norm_id in dict.fromkeys([*identifiers, *_taking_effect(repo, current_date)]):
         try:
             commits += _commit_norm(repo, fetch_norm(client, norm_id, force=True), current_date)
         except (requests.RequestException, ValueError, OSError):

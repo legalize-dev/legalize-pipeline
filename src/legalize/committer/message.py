@@ -36,8 +36,14 @@ def build_commit_info(
     blocks: list[Block] | tuple[Block, ...],
     file_path: str,
     content: str,
+    *,
+    pending: bool = False,
 ) -> CommitInfo:
-    """Build a complete CommitInfo from domain data."""
+    """Build a complete CommitInfo from domain data.
+
+    ``pending`` marks an act published before it takes effect: this commit
+    records it and a later one, with the same trailers, carries its wording.
+    """
     source_urls = {
         version.source
         for block in blocks
@@ -60,6 +66,8 @@ def build_commit_info(
         trailers["Source-Date"] = reform.date.isoformat()
     if reform.effective_date is not None:
         trailers["Effective-Date"] = reform.effective_date.isoformat()
+    if pending:
+        trailers["Commencement"] = "pending"
 
     # The pipeline's own identity, never the ambient git config. These commits
     # get regenerated, and an author taken from whoever ran it makes every

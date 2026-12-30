@@ -78,7 +78,9 @@ Country-specific extras go in an `extra` sub-mapping (or as additional frontmatt
 
 **Commit message types:** `[bootstrap]`, `[reform]`, `[new]`, `[repeal]`, `[correction]`, `[fix-pipeline]` — the values of `CommitType` in `models.py`. (They were Spanish until spec v0.2; existing commits keep their original labels.)
 
-**Commit trailers:** `Source-Id`, `Source-Date`, `Norm-Id`
+**Commit trailers:** `Source-Id`, `Source-Date`, `Norm-Id`, and `Effective-Date` when the source dates the entry into force.
+
+**Amendments not in force yet (Spain).** HEAD is the law in force, so an amendment that starts later than tomorrow is committed on publication without touching the text, with `Commencement: pending`. That commit is the only queue there is: the BOE does not list a law as updated on the day a deferred amendment starts, so the daily reads the pending trailers and commits the wording when its day comes (`fetcher/es/daily.py::_taking_effect`). Until 2026-12-30 the wording went in on publication and the next reform took it out for good.
 
 **Committer:** `Legalize <legalize@legalize.dev>` — set in `config.yaml::git.committer_name/email`. This is the project bot identity that signs every output commit regardless of who runs the pipeline.
 

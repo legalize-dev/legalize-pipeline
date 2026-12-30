@@ -430,7 +430,9 @@ def extract_reforms(blocks: list[Block]) -> list[Reform]:
     ]
 
 
-def get_block_at_date(block: Block, target_date: date) -> Version | None:
+def get_block_at_date(
+    block: Block, target_date: date, *, latest_published: bool = False
+) -> Version | None:
     """The version of this block in force on ``target_date``.
 
     Selected by the date the version took effect, not the date its amendment
@@ -438,6 +440,10 @@ def get_block_at_date(block: Block, target_date: date) -> Version | None:
     force", and for Spain those differ on 88.6 % of norms. A source that
     declares no date in force falls back to publication, so a corpus whose two
     dates always agree renders byte-for-byte as before.
+
+    ``latest_published`` is for a source that rewrites the whole block in every
+    version, which is what the BOE does: among the versions already in force, the
+    one published last is the text, even if an older one was due to start later.
     """
     applicable = [
         v
@@ -454,6 +460,8 @@ def get_block_at_date(block: Block, target_date: date) -> Version | None:
         applicable = [v for v in applicable if v.in_force_from >= block.expiry_date]
     if not applicable:
         return None
+    if latest_published:
+        return max(applicable, key=lambda v: (v.publication_date, v.in_force_from))
     return max(applicable, key=lambda v: (v.in_force_from, v.publication_date))
 
 
