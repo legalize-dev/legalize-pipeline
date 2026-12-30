@@ -521,24 +521,25 @@ class FastImporter:
     def commit(
         self,
         rel_path: str,
-        content: str,
+        content: str | None,
         info: CommitInfo,
     ) -> None:
         """Stream a commit directly to git fast-import.
 
         Each commit builds on top of the previous one (linear history).
+        ``content=None`` records the event and leaves the file as it is.
         """
-        content_bytes = content.encode("utf-8")
         blob_mark = self._next_mark()
         commit_mark = self._next_mark()
 
-        # Blob
-        self._write(f"blob\nmark :{blob_mark}\ndata {len(content_bytes)}\n".encode())
-        self._write(content_bytes)
-        self._write(b"\n")
+        if content is not None:
+            content_bytes = content.encode("utf-8")
+            self._write(f"blob\nmark :{blob_mark}\ndata {len(content_bytes)}\n".encode())
+            self._write(content_bytes)
+            self._write(b"\n")
 
-        # Update tree state
-        self._tree[rel_path] = blob_mark
+            # Update tree state
+            self._tree[rel_path] = blob_mark
 
         # Commit
         message = format_commit_message(info)
@@ -566,7 +567,8 @@ class FastImporter:
             self._write(f"from {self._initial_parent}\n".encode())
 
         # File modification
-        self._write(f"M 100644 :{blob_mark} {rel_path}\n".encode())
+        if content is not None:
+            self._write(f"M 100644 :{blob_mark} {rel_path}\n".encode())
         self._write(b"\n")
 
         self._commit_count += 1

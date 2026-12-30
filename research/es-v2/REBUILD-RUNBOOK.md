@@ -25,6 +25,13 @@ source events without a body change. Unknown commencement remains unknown: omit
 `last_updated` when selected blocks lack the source date and record their IDs in
 `extra.effective_date_unknown_blocks`. Never substitute publication for it.
 
+Among the wordings in force, the one published last is the law, not the one that
+started last: a decree-law rejected before its wording started, or an amendment
+rewritten during its vacatio, leaves a version in the source that starts later and
+never applied (LGSS art. 282). Checked on 2026-12-30 against what boe.es shows for
+every article where the two rules disagree: publication matched all of them, the
+start date about half.
+
 Historical events follow commencement-stage order, with publication breaking
 ties. Retain intervening reforms that already took effect before a delayed
 stage; do not pull a later publication into an earlier event on the same stage

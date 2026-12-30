@@ -37,6 +37,7 @@ from legalize.committer.message import build_commit_info, format_commit_message
 from legalize.config import Config
 from legalize.coverage import clear_failure, coverage_report, record_failure
 from legalize.coverage import render as render_coverage
+from legalize.fetcher.es.parser import hold_pending
 from legalize.layout import SOURCE_INDEX, spec_version_for
 from legalize.models import (
     CommitInfo,
@@ -1046,6 +1047,12 @@ def commit_one(config: Config, country: str, norm_id: str, dry_run: bool = False
             ),
         )
 
+    pending: tuple[Reform, ...] = ()
+    if country == "es":
+        # Last, so the text they leave untouched is the newest one.
+        blocks, reforms, pending = hold_pending(metadata, blocks, reforms, date.today())
+        reforms += pending
+
     logger.info("Committing %s: %d reforms", norm_id, len(reforms))
     console.print(
         f"  [bold]{metadata.short_title}[/bold]: {len(blocks)} blocks, {len(reforms)} versions"
@@ -1099,6 +1106,15 @@ def commit_one(config: Config, country: str, norm_id: str, dry_run: bool = False
 
         is_first = reform == reforms[0]
         commit_type = CommitType.BOOTSTRAP if is_first else CommitType.REFORM
+
+        if reform in pending:
+            info = build_commit_info(
+                commit_type, metadata, reform, norm.blocks, file_path, "", pending=True
+            )
+            if repo.commit(info, allow_empty=True):
+                commits_created += 1
+                console.print(f"    [green]✓[/green] {reform.date} — {info.subject} (pending)")
+            continue
 
         norm_meta = (
             metadata
@@ -1409,6 +1425,7 @@ def commit_all_fast(
                 published_ie_dates.setdefault((source, identifier), set()).add(published)
     skipped = 0
     seen_identifiers: set[str] = set()
+    today = date.today()
 
     for json_file in json_files:
         try:
@@ -1433,6 +1450,10 @@ def commit_all_fast(
             )
 
         seen_identifiers.add(norm.metadata.identifier)
+        pending: tuple[Reform, ...] = ()
+        if country == "es":
+            _, reforms, pending = hold_pending(norm.metadata, norm.blocks, reforms, today)
+            reforms += pending
         if country == "ie":
             _validate_ie_published_history(
                 cc.repo_path, norm, reforms, ie_histories.get(norm.metadata.identifier, [])
@@ -1469,6 +1490,8 @@ def commit_all_fast(
             )
             if country == "es" and reform.effective_date is not None:
                 order_date = max(reform.date, reform.effective_date)
+            if reform in pending:
+                order_date = date.max  # after the text it leaves untouched
             all_reforms.append((order_date, json_file.stem, i, json_file))
 
     all_reforms.sort(key=lambda x: x[0])
@@ -1507,7 +1530,7 @@ def commit_all_fast(
     # last reform has been queued. Where that last one is has to be worked out up
     # front: scanning the remaining list per iteration is quadratic, which is free at
     # a thousand reforms and about nine minutes of pure waste at Portugal's 230,000.
-    norm_cache: dict[str, ParsedNorm] = {}
+    norm_cache: dict[str, tuple[ParsedNorm, tuple[Reform, ...], tuple[Reform, ...]]] = {}
     last_reform_index = {norm_id: idx for idx, (_, norm_id, _, _) in enumerate(all_reforms)}
     errors = 0
     # The commits this run skipped are part of the history it produced, so the
@@ -1544,9 +1567,16 @@ def commit_all_fast(
                                     affected_blocks=(),
                                 ),
                             )
-                        norm_cache[norm_id] = (loaded, r)
+                        held: tuple[Reform, ...] = ()
+                        if country == "es":
+                            in_force, r, held = hold_pending(
+                                loaded.metadata, loaded.blocks, r, today
+                            )
+                            loaded = replace(loaded, blocks=in_force)
+                            r += held
+                        norm_cache[norm_id] = (loaded, r, held)
 
-                    norm, reforms_cached = norm_cache[norm_id]
+                    norm, reforms_cached, held = norm_cache[norm_id]
                     metadata = norm.metadata
                     blocks = norm.blocks
                     reform = reforms_cached[reform_idx]
@@ -1554,25 +1584,33 @@ def commit_all_fast(
                     is_first = reform_idx == 0
                     commit_type = CommitType.BOOTSTRAP if is_first else CommitType.REFORM
 
-                    norm_meta = (
-                        metadata
-                        if is_first and country not in {"es", "eu", "ie"}
-                        else _with_last_amendment(metadata, reform, reforms_cached)
-                    )
-                    markdown = render_norm_at_date(
-                        norm_meta,
-                        blocks,
-                        reform.date,
-                        include_all=is_first,
-                        source_id=reform.norm_id if country in {"es", "eu", "ie"} else None,
-                        effective_date=(reform.effective_date or reform.date)
-                        if country == "es"
-                        else reform.effective_date,
-                    )
+                    markdown = None  # a pending reform is recorded and leaves the text alone
+                    if reform not in held:
+                        norm_meta = (
+                            metadata
+                            if is_first and country not in {"es", "eu", "ie"}
+                            else _with_last_amendment(metadata, reform, reforms_cached)
+                        )
+                        markdown = render_norm_at_date(
+                            norm_meta,
+                            blocks,
+                            reform.date,
+                            include_all=is_first,
+                            source_id=reform.norm_id if country in {"es", "eu", "ie"} else None,
+                            effective_date=(reform.effective_date or reform.date)
+                            if country == "es"
+                            else reform.effective_date,
+                        )
                     file_path = norm_to_filepath(metadata)
 
                     info = build_commit_info(
-                        commit_type, metadata, reform, blocks, file_path, markdown
+                        commit_type,
+                        metadata,
+                        reform,
+                        blocks,
+                        file_path,
+                        markdown or "",
+                        pending=reform in held,
                     )
                     fi.commit(file_path, markdown, info)
 

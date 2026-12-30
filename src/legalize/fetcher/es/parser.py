@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 import re
 
 from legalize.fetcher.base import MetadataParser, TextParser
-from legalize.models import Block, NormMetadata, Reform
+from legalize.models import Block, NormMetadata, Reform, TextState
 
 _MONTHS = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
 _PLANNED = re.compile(r"entra en vigor el (\d{1,2}) de (" + "|".join(_MONTHS) + r") de (\d{4})")
@@ -89,6 +89,49 @@ def extract_reforms(blocks: list[Block] | tuple[Block, ...]) -> list[Reform]:
             ),
         )
     ]
+
+
+def hold_pending(
+    metadata: NormMetadata,
+    blocks: tuple[Block, ...] | list[Block],
+    reforms: tuple[Reform, ...] | list[Reform],
+    as_of: date,
+) -> tuple[tuple[Block, ...], tuple[Reform, ...], tuple[Reform, ...]]:
+    """Set apart the amendments that are published and start after tomorrow.
+
+    Returns the blocks without their wording, the other reforms, and the pending
+    ones. A pending reform is committed without touching the text, so HEAD stays
+    the law in force; the daily commits its wording when its day comes.
+
+    Tomorrow counts as in force because most amendments start the day after they
+    are published and would need two commits each. It has to be the same line for
+    all: two acts that start on one day must enter in one run, in order. The act's
+    own original text is never pending: it is published whole from the start.
+    """
+    if metadata.text_state is not TextState.POINT_IN_TIME:
+        return tuple(blocks), tuple(reforms), ()
+
+    def pending(act: str, effective: date | None) -> bool:
+        return (
+            act != metadata.identifier
+            and effective is not None
+            and effective > as_of + timedelta(days=1)
+        )
+
+    held = tuple(r for r in reforms if pending(r.norm_id, r.effective_date))
+    return (
+        tuple(
+            replace(
+                block,
+                versions=tuple(
+                    v for v in block.versions if not pending(v.norm_id, v.effective_date)
+                ),
+            )
+            for block in blocks
+        ),
+        tuple(r for r in reforms if r not in held),
+        held,
+    )
 
 
 class BOETextParser(TextParser):

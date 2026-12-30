@@ -303,3 +303,216 @@ def test_repeal_taking_effect_later_is_committed_when_the_source_flips_status(tm
         assert "Source-Date:" not in message
     assert 'status: "repealed"' in content and 'status: "in_force"' in before
     assert content.split("\n---", 1)[1] == before.split("\n---", 1)[1]
+
+
+def _amended(*blocks: Block) -> ParsedNorm:
+    norm = parsed("sample-constitution")
+    return replace(norm, blocks=blocks, reforms=tuple(extract_reforms(blocks)))
+
+
+def _wording(act: str, published: date, effective: date, text: str) -> Version:
+    return Version(act, published, effective, (Paragraph("parrafo", text),))
+
+
+def _head(repo, norm: ParsedNorm) -> str:
+    from legalize.transformer.slug import norm_to_filepath
+
+    return repo._run(["show", f"HEAD:{norm_to_filepath(norm.metadata)}"])
+
+
+def test_the_wording_published_last_is_the_one_in_force():
+    """LGSS art. 282: Congress rejected RDL 7/2023, whose wording was due on
+    2024-06-01, and two later acts rewrote the article before that day."""
+    norm = _amended(
+        Block(
+            "a282",
+            "precepto",
+            "Artículo 282",
+            (
+                _wording("BOE-A-2015-11724", date(2015, 10, 31), date(2016, 1, 2), "Original"),
+                _wording("BOE-A-2023-25759", date(2023, 12, 20), date(2024, 6, 1), "Rejected"),
+                _wording("BOE-A-2024-664", date(2024, 1, 12), date(2024, 1, 12), "Restored"),
+                _wording("BOE-A-2024-10235", date(2024, 5, 22), date(2024, 5, 23), "In force"),
+            ),
+        )
+    )
+    texts = [
+        render_norm_at_date(
+            norm.metadata,
+            norm.blocks,
+            reform.date,
+            source_id=reform.norm_id,
+            effective_date=reform.effective_date,
+        )
+        for reform in norm.reforms
+    ]
+    assert [r.norm_id for r in norm.reforms][-1] == "BOE-A-2023-25759"
+    assert not any("Rejected" in text for text in texts)
+    assert "Restored" in texts[1] and "In force" in texts[2] and "In force" in texts[3]
+
+
+def test_deferred_amendment_waits_for_its_day_and_outlives_the_reforms_in_between(tmp_path):
+    """LGSS art. 173: published 2026-10-21 for 2026-12-01, it entered in October
+    and the next reform, of another article, took it out for good."""
+    from legalize.committer.git_ops import GitRepo
+    from legalize.fetcher.es.daily import _commit_norm, _taking_effect
+
+    act = parsed("sample-constitution").metadata.identifier
+    original = _wording(act, date(2015, 10, 31), date(2016, 1, 2), "Original 173")
+    norm = _amended(
+        Block(
+            "a173",
+            "precepto",
+            "Artículo 173",
+            (
+                original,
+                _wording("BOE-A-2026-21872", date(2026, 10, 21), date(2026, 12, 1), "December 173"),
+            ),
+        ),
+        Block(
+            "a71",
+            "precepto",
+            "Artículo 71",
+            (
+                replace(original, paragraphs=(Paragraph("parrafo", "Original 71"),)),
+                _wording("BOE-A-2026-23604", date(2026, 11, 11), date(2026, 11, 12), "New 71"),
+            ),
+        ),
+        # Published on the eve for the same day: a later act, so a later commit.
+        Block(
+            "a9",
+            "precepto",
+            "Artículo 9",
+            (_wording("BOE-A-2026-24999", date(2026, 11, 30), date(2026, 12, 1), "Eve 9"),),
+        ),
+    )
+    repo = GitRepo(tmp_path / "repo", "Legalize", "legalize@legalize.dev")
+    repo.init()
+
+    assert _commit_norm(repo, norm, date(2026, 10, 21)) == 2
+    assert "Original 173" in _head(repo, norm)
+    message = repo._run(["log", "-1", "--format=%B"])
+    assert "Effective-Date: 2026-12-01\nCommencement: pending" in message
+    assert _commit_norm(repo, norm, date(2026, 10, 22)) == 0
+
+    assert _commit_norm(repo, norm, date(2026, 11, 11)) == 1
+    assert "Original 173" in _head(repo, norm) and "New 71" in _head(repo, norm)
+    assert _taking_effect(repo, date(2026, 11, 29)) == []
+
+    assert _taking_effect(repo, date(2026, 11, 30)) == [act]
+    assert _commit_norm(repo, norm, date(2026, 11, 30)) == 2
+    text = _head(repo, norm)
+    assert "December 173" in text and "New 71" in text and "Eve 9" in text
+    assert "Original 173" not in text
+    last_two = repo._run(["log", "-2", "--format=%B"])
+    assert "Commencement" not in last_two
+    assert last_two.index("BOE-A-2026-24999") < last_two.index("BOE-A-2026-21872")
+    assert _taking_effect(repo, date(2026, 12, 3)) == []
+    assert _commit_norm(repo, norm, date(2026, 12, 3)) == 0
+
+
+def test_a_missed_run_catches_up_with_the_announced_wording(tmp_path):
+    from legalize.committer.git_ops import GitRepo
+    from legalize.fetcher.es.daily import _commit_norm, _taking_effect
+
+    act = parsed("sample-constitution").metadata.identifier
+    original = _wording(act, date(2020, 1, 1), date(2020, 1, 2), "Original")
+    deferred = _wording("BOE-A-2026-1", date(2026, 10, 1), date(2026, 12, 1), "Deferred")
+    norm = _amended(Block("a1", "precepto", "Artículo 1", (original, deferred)))
+    repo = GitRepo(tmp_path / "repo", "Legalize", "legalize@legalize.dev")
+    repo.init()
+    assert _commit_norm(repo, norm, date(2026, 10, 1)) == 2
+    assert _taking_effect(repo, date(2026, 12, 5)) == [act]
+    assert _commit_norm(repo, norm, date(2026, 12, 5)) == 1
+    assert "Deferred" in _head(repo, norm)
+
+
+def test_an_announced_wording_the_source_drops_is_an_error_not_a_silence(tmp_path):
+    from legalize.committer.git_ops import GitRepo
+    from legalize.fetcher.es.daily import _commit_norm
+
+    act = parsed("sample-constitution").metadata.identifier
+    original = _wording(act, date(2020, 1, 1), date(2020, 1, 2), "Original")
+    deferred = _wording("BOE-A-2026-1", date(2026, 10, 1), date(2026, 12, 1), "Deferred")
+    repo = GitRepo(tmp_path / "repo", "Legalize", "legalize@legalize.dev")
+    repo.init()
+    block = Block("a1", "precepto", "Artículo 1", (original, deferred))
+    assert _commit_norm(repo, _amended(block), date(2026, 10, 1)) == 2
+    dropped = _amended(replace(block, versions=(original,)))
+    assert _commit_norm(repo, dropped, date(2026, 11, 29)) == 0
+    with pytest.raises(ValueError, match="no longer has the announced"):
+        _commit_norm(repo, dropped, date(2026, 11, 30))
+
+
+def test_an_amendment_keeps_the_original_text_that_has_not_started(tmp_path):
+    """BOE-A-2026-18283: amended in December, it lost the articles due in January."""
+    from legalize.committer.git_ops import GitRepo
+    from legalize.fetcher.es.daily import _commit_norm
+
+    act = parsed("sample-constitution").metadata.identifier
+    norm = _amended(
+        Block(
+            "a1",
+            "precepto",
+            "Artículo 1",
+            (
+                _wording(act, date(2026, 7, 10), date(2026, 7, 11), "First article"),
+                _wording("BOE-A-2026-9", date(2026, 12, 23), date(2026, 12, 23), "Amended"),
+            ),
+        ),
+        Block(
+            "a2",
+            "precepto",
+            "Artículo 2",
+            (_wording(act, date(2026, 7, 10), date(2027, 1, 10), "Second article"),),
+        ),
+    )
+    repo = GitRepo(tmp_path / "repo", "Legalize", "legalize@legalize.dev")
+    repo.init()
+    assert _commit_norm(repo, norm, date(2026, 7, 10)) == 2
+    assert "Second article" in _head(repo, norm)
+    assert _commit_norm(repo, norm, date(2026, 12, 23)) == 1
+    assert "Amended" in _head(repo, norm) and "Second article" in _head(repo, norm)
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_a_rebuild_leaves_pending_wording_out_of_head(tmp_path, fast):
+    from datetime import timedelta
+
+    from legalize.committer.git_ops import GitRepo
+    from legalize.fetcher.es.daily import _commit_norm, _taking_effect
+
+    today = date.today()
+    starts = today + timedelta(days=60)
+    act = parsed("sample-constitution").metadata.identifier
+    norm = _amended(
+        Block(
+            "a1",
+            "precepto",
+            "Artículo 1",
+            (
+                _wording(act, date(2020, 1, 1), date(2020, 1, 2), "Original"),
+                _wording("BOE-A-2026-1", today - timedelta(days=9), starts, "Not yet"),
+            ),
+        ),
+        # The law's own late part must not drag the pending wording in with it.
+        Block(
+            "a2",
+            "precepto",
+            "Artículo 2",
+            (_wording(act, date(2020, 1, 1), starts + timedelta(days=9), "Own late part"),),
+        ),
+    )
+    data, repo_path = tmp_path / "data", tmp_path / "repo"
+    save_structured_json(data, norm)
+    config = Config(countries={"es": CountryConfig(data_dir=str(data), repo_path=str(repo_path))})
+    assert (commit_all_fast(config, "es") if fast else commit_one(config, "es", act)) == 3
+    repo = GitRepo(repo_path, "Legalize", "legalize@legalize.dev")
+    text = _head(repo, norm)
+    assert "Original" in text and "Own late part" in text and "Not yet" not in text
+    assert "Commencement: pending" in repo._run(["log", "-1", "--format=%B"])
+
+    # And the daily picks it up from there.
+    assert _taking_effect(repo, starts) == [act]
+    assert _commit_norm(repo, norm, starts) == 1
+    assert "Not yet" in _head(repo, norm) and "Own late part" in _head(repo, norm)
