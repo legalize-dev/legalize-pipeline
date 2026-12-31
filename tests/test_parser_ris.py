@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -11,6 +12,42 @@ from legalize.models import NormStatus, NormMetadata
 from legalize.transformer.slug import norm_to_filepath
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _norm_header(nor_id: str, ikra: str, akra: str, title: str = "Testgesetz") -> dict:
+    """Build one RIS API Norm (header) record."""
+    return {
+        "Data": {
+            "Metadaten": {
+                "Allgemein": {"Geaendert": "2026-01-01"},
+                "Bundesrecht": {
+                    "Kurztitel": title,
+                    "Titel": title,
+                    "Eli": f"https://www.ris.bka.gv.at/eli/bgbl/{nor_id}",
+                    "BrKons": {
+                        "Dokumenttyp": "Norm",
+                        "Typ": "G",
+                        "Inkrafttretensdatum": ikra,
+                        "Ausserkrafttretensdatum": akra,
+                        "StammnormPublikationsorgan": "BGBl. Nr.",
+                        "StammnormBgblnummer": "1/1900",
+                        "GesamteRechtsvorschriftUrl": f"https://ris.bka.gv.at/{nor_id}",
+                        "Gesetzesnummer": "10001699",
+                    },
+                },
+            }
+        }
+    }
+
+
+def _ris_metadata_response(refs: list[dict]) -> bytes:
+    return json.dumps(
+        {
+            "OgdSearchResult": {
+                "OgdDocumentResults": {"OgdDocumentReference": refs},
+            }
+        }
+    ).encode("utf-8")
 
 
 class TestRISTextParser:
@@ -69,6 +106,35 @@ class TestRISMetadataParser:
         json_data = (FIXTURES / "ris-metadata-10002333.json").read_bytes()
         meta = self.parser.parse(json_data, "10002333")
         assert meta.status == NormStatus.REPEALED
+
+    def test_superseded_first_norm_header_is_in_force(self):
+        """A reissued header's Außerkrafttreten is not a repeal of the law.
+
+        ZPO shape: 1898 header superseded in 2004, 2005 header in force.
+        Status must come from the current header, publication from the first.
+        """
+        refs = [
+            _norm_header("NOR11001721", "1898-01-01", "2004-12-31", "Alte Fassung"),
+            _norm_header("NOR30004070", "2005-01-01", "", "Aktuelle Fassung"),
+        ]
+        meta = self.parser.parse(_ris_metadata_response(refs), "10001699")
+
+        assert meta.status == NormStatus.IN_FORCE
+        assert dict(meta.extra).get("repeal_date") is None
+        assert meta.publication_date == date(1898, 1, 1)
+        assert meta.title == "Aktuelle Fassung"
+
+    def test_repealed_uses_current_norm_header_repeal_date(self):
+        refs = [
+            _norm_header("NOR1", "1990-01-01", "2000-01-01", "Alte Fassung"),
+            _norm_header("NOR2", "2000-01-01", "2010-05-01", "Letzte Fassung"),
+        ]
+        meta = self.parser.parse(_ris_metadata_response(refs), "10001699")
+
+        assert meta.status == NormStatus.REPEALED
+        assert dict(meta.extra)["repeal_date"] == "2010-05-01"
+        assert meta.publication_date == date(1990, 1, 1)
+        assert meta.title == "Letzte Fassung"
 
 
 class TestCountriesDispatch:
