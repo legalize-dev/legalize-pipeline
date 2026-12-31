@@ -44,6 +44,7 @@ from lxml import html as lxml_html
 from legalize.fetcher.ar.reforms import INFOLEG_ENCODING
 from legalize.fetcher.base import MetadataParser, TextParser
 from legalize.models import Block, NormMetadata, NormStatus, Paragraph, Rank, Version
+from legalize.fetcher._tables import render_table
 from legalize.fetcher._text import strip_control
 
 logger = logging.getLogger(__name__)
@@ -195,36 +196,18 @@ def _inline_text(el) -> str:
 # ── Tables ──
 
 
+def _table_cell_text(cell) -> str:
+    """Inline Markdown for a table cell, unescaped.
+
+    ``render_table`` folds newlines and escapes pipes itself, so escaping
+    here would double the backslash.
+    """
+    return _clean(_inline_text(cell))
+
+
 def _table_to_markdown(table_el) -> str:
     """Convert an HTML ``<table>`` to a Markdown pipe table."""
-    rows: list[list[str]] = []
-    for tr in table_el.iter():
-        tag = (tr.tag if isinstance(tr.tag, str) else "").lower()
-        if tag != "tr":
-            continue
-        cells: list[str] = []
-        for cell in tr:
-            cell_tag = (cell.tag if isinstance(cell.tag, str) else "").lower()
-            if cell_tag not in ("td", "th"):
-                continue
-            text = _clean(_inline_text(cell))
-            cells.append(text.replace("|", "\\|"))
-        if cells:
-            rows.append(cells)
-    if not rows:
-        return ""
-
-    max_cols = max(len(r) for r in rows)
-    for r in rows:
-        while len(r) < max_cols:
-            r.append("")
-
-    lines = []
-    lines.append("| " + " | ".join(rows[0]) + " |")
-    lines.append("| " + " | ".join("---" for _ in range(max_cols)) + " |")
-    for r in rows[1:]:
-        lines.append("| " + " | ".join(r) + " |")
-    return "\n".join(lines)
+    return render_table(table_el, _table_cell_text)
 
 
 # ── Article extraction ──

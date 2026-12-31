@@ -224,6 +224,73 @@ def test_parse_codigo_civil_extracts_tables():
         assert "---" in text
 
 
+def _render_ar_table(markup: str) -> str:
+    parser = InfoLEGTextParser()
+    blocks = parser.parse_text(f"<html><body>{markup}</body></html>".encode("cp1252"))
+    tables = [b for b in blocks if b.block_type == "table"]
+    assert len(tables) == 1
+    return tables[0].versions[0].paragraphs[0].text
+
+
+def test_table_cell_newlines_fold_into_single_pipe_row():
+    rendered = _render_ar_table(
+        "<table><tr><td>first\nline</td><td>second<br>line</td></tr>"
+        "<tr><td>other</td><td>row</td></tr></table>"
+    )
+    lines = rendered.splitlines()
+    assert len(lines) == 4
+    assert lines[1] == "| --- | --- |"
+    assert lines[2] == "| first line | second line |"
+    assert lines[3] == "| other | row |"
+
+
+def test_table_colspan_and_rowspan_expand():
+    rendered = _render_ar_table(
+        "<table><thead><tr><th colspan='2'>Header</th><th>H3</th></tr></thead>"
+        "<tbody>"
+        "<tr><td rowspan='2'>Span</td><td>B1</td><td>C1</td></tr>"
+        "<tr><td>B2</td><td>C2</td></tr>"
+        "</tbody></table>"
+    )
+    lines = rendered.splitlines()
+    assert lines[0] == "| Header | Header | H3 |"
+    assert lines[1] == "| --- | --- | --- |"
+    assert lines[2] == "| Span | B1 | C1 |"
+    assert lines[3] == "| Span | B2 | C2 |"
+
+
+def test_table_pipe_in_cell_escaped_once():
+    rendered = _render_ar_table("<table><tr><td>A | B</td><td>plain</td></tr></table>")
+    assert "A \\| B" in rendered
+    assert "\\\\|" not in rendered
+
+
+def test_table_preserves_inline_formatting():
+    rendered = _render_ar_table(
+        "<table><tr><td><b>Bold</b> and <i>Italic</i> and "
+        "<a href='http://example.test/x'>Link</a></td></tr></table>"
+    )
+    assert "**Bold**" in rendered
+    assert "*Italic*" in rendered
+    assert "[Link](http://example.test/x)" in rendered
+
+
+def test_parse_codigo_civil_tables_have_no_split_rows():
+    data = CODIGO_CIVIL.read_bytes()
+    parser = InfoLEGTextParser()
+    blocks = parser.parse_text(data)
+    table_blocks = [b for b in blocks if b.block_type == "table"]
+    assert len(table_blocks) == 8
+    for tb in table_blocks:
+        text = tb.versions[0].paragraphs[0].text
+        lines = text.splitlines()
+        assert len(lines) >= 3
+        for line in lines:
+            assert line.startswith("| ") and line.endswith(" |"), repr(line)
+        widths = {line.count("|") for line in lines}
+        assert len(widths) == 1, f"split row detected: {widths}"
+
+
 def test_parse_codigo_civil_article_count():
     """Código Civil y Comercial has 2671 articles in its body. With the Anexo I
     included as part of the aprobatoria, the parser should see well over 2000."""
